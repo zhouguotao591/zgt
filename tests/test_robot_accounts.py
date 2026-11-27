@@ -9,6 +9,7 @@ class AccountTests(unittest.TestCase):
  member=fixture.RobotTests.member
  order=fixture.RobotTests.order
  fake_send=fixture.RobotTests.fake_send
+ prepare_draw_timer=fixture.RobotTests.prepare_draw_timer
  ready=fixture.RobotTests.ready
  def body(self,uid,external=101):return {'user_id':uid,'platform_id':1,'external_account_id':external,'name':'主账号','enabled':True,'bots':[{'name':'大小机器人','external_bot_key':3,'signal_type':'BUY_SYSTEM','enabled':True},{'name':'单双机器人','external_bot_key':4,'signal_type':'BUY_SYSTEM','enabled':True}],'subscriptions':[{'strategy_id':'size','bot_index':0,'amount_mode':'ratio','ratio_units':5000},{'strategy_id':'parity','bot_index':1,'amount_mode':'fixed','fixed_cents':10000}]}
  def create(self):return self.r.account_save(self.body(self.member('multi_member')),None,'')['id']

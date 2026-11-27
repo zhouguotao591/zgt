@@ -1,15 +1,15 @@
 import json,unittest
 from datetime import datetime,timedelta,timezone
-from test_robot_signals import RobotTests
+import test_robot_signals as robot_fixture
 from pc28.notifications import enqueue,hourly_ratios,strategy_alerts
 from pc28.order_confirmation import alert
 from pc28.follow_strategy import defaults
 from pc28.custom_strategy import save
 
 class DetailedNoticeTests(unittest.TestCase):
- setUp=RobotTests.setUp
- tearDown=RobotTests.tearDown
- member=RobotTests.member
+ setUp=robot_fixture.RobotTests.setUp
+ tearDown=robot_fixture.RobotTests.tearDown
+ member=robot_fixture.RobotTests.member
  def subscribe(self,c):
   c.execute("INSERT INTO notice_subscriptions(id,name,chat_id,events,enabled,mode) VALUES(101,'fixed','1','[\"order\",\"strategy\",\"ratio\"]',1,'fixed')")
   c.execute("INSERT INTO notice_subscriptions(id,name,chat_id,events,enabled,mode,bot_id) VALUES(102,'private','','[\"order\",\"strategy\",\"ratio\"]',1,'bot','fixture')")

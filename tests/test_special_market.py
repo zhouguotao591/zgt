@@ -1,13 +1,13 @@
 import json,unittest
 from datetime import datetime,timedelta,timezone
-from test_detailed_notices import DetailedNoticeTests as Fixture
+import test_detailed_notices as notice_fixture
 from pc28.notifications import special_market,Notifications
 
 class SpecialMarketTests(unittest.TestCase):
- setUp=Fixture.setUp
- tearDown=Fixture.tearDown
+ setUp=notice_fixture.DetailedNoticeTests.setUp
+ tearDown=notice_fixture.DetailedNoticeTests.tearDown
  def subscribers(self,c):
-  Fixture.subscribe(self,c)
+  notice_fixture.DetailedNoticeTests.subscribe(self,c)
   c.execute("UPDATE notice_subscriptions SET events='[\"market\"]'")
  def data(self,c,size,parity=None,first=1,now=None):
   now=now or datetime.now(timezone.utc);parity=parity or ['单' if i%2 else '双' for i in range(len(size))]

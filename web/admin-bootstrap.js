@@ -3,6 +3,7 @@
  if(document.body.dataset.admin!=='1')return;
  const multiAccounts=!!document.getElementById('ra-table');
  const modules=[
+  {file:'strategy-phases.js',ready:()=>!!window.pc28PhasesReady},
   {file:'app.js',ready:()=>typeof api==='function'&&typeof table==='function'},
   {file:'access-admin.js',ready:()=>!!window.pc28Access},
   {file:'profit-curve.js',ready:()=>typeof window.pc28SimulationRows==='function'},
@@ -12,6 +13,7 @@
   {file:'member-admin.js',ready:()=>!!window.pc28MemberAdmin},
   {file:'history-backtest.js',ready:()=>!!window.pc28HistoryReady},
   {file:multiAccounts?'robot-management.js':'robot.js',ready:()=>!!window.pc28RobotReady&&(!multiAccounts||!!window.pc28RobotAccounts)},
+  {file:'trend-risk.js',ready:()=>!!window.pc28TrendRiskReady},
   {file:'ai-admin.js',ready:()=>!!window.pc28AiAdminReady},
   {file:'trend-strategy.js',ready:()=>!!window.pc28TrendReady}
  ];

@@ -10,16 +10,17 @@ from unittest.mock import patch
 from pc28.auth import AuthError
 from pc28.notifications import hourly_ratios
 from pc28.order_confirmation import UI_SUBMISSION_ATTEMPTED, expire, receive
-from test_robot_signals import RobotTests
+import test_robot_signals as robot_fixture
 
 
 class ConfirmationTests(unittest.TestCase):
-    setUp = RobotTests.setUp
-    tearDown = RobotTests.tearDown
-    permit = RobotTests.permit
-    member = RobotTests.member
-    order = RobotTests.order
-    ready = RobotTests.ready
+    setUp = robot_fixture.RobotTests.setUp
+    tearDown = robot_fixture.RobotTests.tearDown
+    permit = robot_fixture.RobotTests.permit
+    member = robot_fixture.RobotTests.member
+    order = robot_fixture.RobotTests.order
+    prepare_draw_timer = robot_fixture.RobotTests.prepare_draw_timer
+    ready = robot_fixture.RobotTests.ready
 
     def test_batch_confirmation_applies_once_to_all_member_orders(self):
         self.s.robot=self.r

@@ -1,5 +1,6 @@
 """Order-created robot messages: bounded templates, durable outbox and stable event IDs."""
 import copy,json,math,re,secrets,string,time,threading,urllib.request,urllib.error
+from contextlib import ExitStack
 from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 from .model import utcnow
@@ -8,11 +9,14 @@ from .robot_platforms import Platforms
 from .robot_accounts import Accounts
 from . import robot_risk
 from . import order_confirmation
+from .money_plans import AwaitingSettlement,quote
 from .timing import regular_schedule
 ENDPOINT='http://127.0.0.1:17890/api/v1/signals'
 TABLES={'legacy':'orders','trend':'trend_orders','custom':'custom_orders','signal':'strategy_signals'}
 CONFIG={'enabled':False,'timeout_seconds':5,'max_attempts':3,'max_age_seconds':180,'send_interval_seconds':1,'account_id':0,'bot_key':0,'merge_wait_seconds':3,'delay_min_seconds':30,'delay_max_seconds':60}
 DRAW_SEND_BUFFER_SECONDS=10
+SETTLEMENT_RETRY_MIN_SECONDS=60
+RANDOM_DELAY_MIN_DRAW_SECONDS=150
 
 class SignalExpired(Exception):
  pass
@@ -54,6 +58,7 @@ CREATE INDEX IF NOT EXISTS robot_outbox_due ON robot_outbox(status,next_attempt,
 CREATE TABLE IF NOT EXISTS robot_batches(id TEXT PRIMARY KEY,request TEXT NOT NULL,created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS robot_batch_items(outbox_id INTEGER PRIMARY KEY,batch_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS robot_bindings(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,account_id INTEGER NOT NULL,bot_key INTEGER NOT NULL,signal_type TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,strategy_ids TEXT NOT NULL,starts TEXT NOT NULL,created TEXT NOT NULL,updated TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS robot_settlement_retries(recipient_id INTEGER NOT NULL,target_draw INTEGER NOT NULL,order_id INTEGER NOT NULL,PRIMARY KEY(recipient_id,target_draw,order_id));
 CREATE TABLE IF NOT EXISTS robot_delivery_slots(recipient_id INTEGER NOT NULL,target_draw INTEGER NOT NULL,batch_id TEXT NOT NULL,PRIMARY KEY(recipient_id,target_draw));
 CREATE TABLE IF NOT EXISTS robot_hidden_records(outbox_id INTEGER PRIMARY KEY,deleted_at TEXT NOT NULL);
 """
@@ -129,7 +134,7 @@ class RobotSignals(Accounts,Platforms):
    if 'recipient_id' not in columns:c.execute('ALTER TABLE robot_outbox ADD COLUMN recipient_id INTEGER NOT NULL DEFAULT 0')
    if 'recipient_name' not in columns:c.execute("ALTER TABLE robot_outbox ADD COLUMN recipient_name TEXT NOT NULL DEFAULT '站点默认'")
    if 'push_cents' not in columns:c.execute('ALTER TABLE robot_outbox ADD COLUMN push_cents INTEGER')
-   for name,definition in [('scheduled_at','TEXT'),('sent_at','TEXT'),('accepted_at','TEXT'),('member_odds','TEXT'),('member_user_id','INTEGER')]:
+   for name,definition in [('scheduled_at','TEXT'),('sent_at','TEXT'),('accepted_at','TEXT'),('member_odds','TEXT'),('member_user_id','INTEGER'),('settlement_retry','INTEGER NOT NULL DEFAULT 0')]:
     if name not in columns:c.execute('ALTER TABLE robot_outbox ADD COLUMN '+name+' '+definition)
    c.execute("UPDATE robot_outbox SET accepted_at=finished WHERE status='sent' AND accepted_at IS NULL AND finished IS NOT NULL")
    c.execute('DROP INDEX IF EXISTS robot_outbox_order')
@@ -281,42 +286,76 @@ class RobotSignals(Accounts,Platforms):
   direction=json.loads(o['strategy_json'])['direction'] if engine=='legacy' else o['direction'];created=datetime.fromisoformat(o['created'])
   return {'strategy_name':name,'strategy_id':key,'engine':engine,'order_id':o['id'],'target_draw':o['target_draw'],'cutoff_draw':o['cutoff_draw'],'direction':direction,'stake':f"{o['stake']/100:.2f}".rstrip('0').rstrip('.'),'stake_cents':o['stake'],'created_at':o['created'],'beijing_time':created.astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M:%S'),'cycle':o['round_id'] if engine=='legacy' else o['cycle'],'step':o['round_attempt'] if engine=='legacy' else o['step'],'symbol':'PC28'}
  def capture(self):
-  now=int(time.time());added=0
-  with self.service.lock,self.db.tx() as c:
+  added=0;started=time.perf_counter()
+  with ExitStack() as stack:
+   stack.enter_context(self.service.lock)
+   locked=time.perf_counter()
+   c=stack.enter_context(self.db.tx())
+   writable=time.perf_counter()
+   now=time.time()
    cfg=json.loads(c.execute('SELECT settings FROM robot_config WHERE id=1').fetchone()[0]);rules=[{**self.defaults(),'id':0,'starts':'{}','strategy_ids':'[]','payload_template':json.dumps(DEFAULT_PAYLOAD)}]
+   if not cfg['enabled']:
+    c.execute('DELETE FROM robot_settlement_retries')
    for engine,table in TABLES.items():
     cursor=c.execute('SELECT last_id FROM robot_cursors WHERE engine=?',(engine,)).fetchone()[0]
     if not cfg['enabled'] or not rules:
      c.execute('UPDATE robot_cursors SET last_id=? WHERE engine=?',(c.execute('SELECT COALESCE(MAX(id),0) FROM '+table).fetchone()[0],engine));continue
-    orders=[dict(r) for r in c.execute('SELECT * FROM '+table+' WHERE id>? ORDER BY id LIMIT 500',(cursor,))]
-    for o in orders:
-     c.execute('UPDATE robot_cursors SET last_id=? WHERE engine=?',(o['id'],engine))
+    orders=[(dict(r),None) for r in c.execute('SELECT * FROM '+table+' WHERE id>? ORDER BY id LIMIT 500',(cursor,))]
+    if engine=='signal':
+     retries=c.execute('SELECT s.*,r.recipient_id retry_recipient FROM robot_settlement_retries r JOIN strategy_signals s ON s.id=r.order_id ORDER BY s.id')
+     orders.extend((dict(r),r['retry_recipient']) for r in retries)
+    for o,retry_recipient in orders:
+     if retry_recipient is None:
+      c.execute('UPDATE robot_cursors SET last_id=? WHERE engine=?',(o['id'],engine))
+     else:
+      c.execute('DELETE FROM robot_settlement_retries WHERE recipient_id=? AND target_draw=? AND order_id=?',(retry_recipient,o['target_draw'],o['id']))
+     if o['status']=='awaiting_result':continue
      if engine=='custom' and c.execute("SELECT 1 FROM gap_order_tags WHERE engine='custom' AND order_id=?",(o['id'],)).fetchone():continue
      try:when=int(datetime.fromisoformat(o['created']).timestamp())
      except (TypeError,ValueError):continue
      if now-when>cfg['max_age_seconds'] or when>now+30:continue
      if engine=='signal' and (o['status']!='pending' or c.execute('SELECT 1 FROM draws WHERE id=?',(o['target_draw'],)).fetchone()):continue
+     if retry_recipient is not None:
+      if c.execute('SELECT 1 FROM robot_delivery_slots WHERE recipient_id=? AND target_draw=?',(retry_recipient,o['target_draw'])).fetchone():continue
+      latest=c.execute('SELECT id,draw_utc FROM draws ORDER BY id DESC LIMIT 1').fetchone()
+      if latest and latest['id']>=o['target_draw']:continue
+      deadline=draw_deadline(c,o['target_draw'],when,cfg['max_age_seconds'],latest=latest)
+      if deadline is None:
+       c.execute('INSERT INTO robot_settlement_retries VALUES(?,?,?)',(retry_recipient,o['target_draw'],o['id']))
+       continue
+      if deadline['draw_at']-now<=SETTLEMENT_RETRY_MIN_SECONDS:
+       c.execute("UPDATE robot_capture_skips SET reason='待结算信号已到重试截止时间，距开奖不足或等于60秒' WHERE engine='signal' AND order_id=? AND bot_id=(SELECT bot_id FROM robot_binding_map WHERE binding_id=?)",(o['id'],retry_recipient))
+       continue
+      if deadline['expires_at']<=now:continue
      context=self.context(c,engine,o)
-     self.capture_gates(c,context,o)
+     if retry_recipient is None:self.capture_gates(c,context,o)
      if not self.active_strategy(c,context['strategy_id']):continue
      for rule in rules:
       if o['id']<=json.loads(rule['starts']).get(engine,0):continue
       if not rule['all_strategies'] and context['strategy_id'] not in json.loads(rule['strategy_ids']):continue
       active={**rule,'payload_template':json.loads(rule['payload_template'])}
       for recipient in self.recipients(c,context,o):
+       if retry_recipient is not None and recipient['id']!=retry_recipient:continue
        own_context=context
        mapping=None
        if recipient['id']:
         mapping=c.execute('SELECT * FROM robot_binding_map WHERE binding_id=?',(recipient['id'],)).fetchone()
+       if mapping and getattr(self.service,'trend_risk',None):
+        from .trend_risk import admit as trend_admit
+        trend_reason=trend_admit(c,mapping['bot_id'],context['strategy_id'],o['target_draw'],'capture')
+        if trend_reason:
+         c.execute('INSERT OR IGNORE INTO robot_capture_skips VALUES(?,?,?,?,?,?,?,?)',(engine,o['id'],mapping['account_id'],mapping['bot_id'],context['strategy_id'],o['target_draw'],trend_reason,utcnow()));continue
        subscription=None;snapshot=None
        if engine=='signal':
         subscription=c.execute('SELECT * FROM robot_subscriptions WHERE bot_id=? AND strategy_id=? AND enabled=1',(mapping['bot_id'],context['strategy_id'])).fetchone() if mapping else None
         if not subscription:continue
         try:
-         from .money_plans import quote
-         cents,snapshot=quote(c,subscription)
+         cents,snapshot=quote(c,subscription,o['target_draw'])
         except ValueError as error:
-         c.execute('INSERT OR IGNORE INTO robot_capture_skips VALUES(?,?,?,?,?,?,?,?)',(engine,o['id'],mapping['account_id'],mapping['bot_id'],context['strategy_id'],o['target_draw'],str(error),utcnow()));continue
+         c.execute('INSERT OR IGNORE INTO robot_capture_skips VALUES(?,?,?,?,?,?,?,?)',(engine,o['id'],mapping['account_id'],mapping['bot_id'],context['strategy_id'],o['target_draw'],str(error),utcnow()))
+         if isinstance(error,AwaitingSettlement):
+          c.execute('INSERT OR IGNORE INTO robot_settlement_retries SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM robot_delivery_slots WHERE recipient_id=? AND target_draw=?)',(recipient['id'],o['target_draw'],o['id'],recipient['id'],o['target_draw']))
+         continue
        else:cents=member_stake(json.loads(recipient['strategy_amounts']).get(context['strategy_id']),recipient['default_cents'],o['stake'])
        own_context={**context,'stake_cents':cents,'stake':f'{cents/100:.2f}'.rstrip('0').rstrip('.')}
        event=f"pc28-{self.installation}-{rule['id']}-{recipient['id']}-{engine}-{o['id']}-{o['target_draw']}";wire,message=self.build_request(active,own_context,event)
@@ -325,7 +364,10 @@ class RobotSignals(Accounts,Platforms):
        cur=c.execute("INSERT OR IGNORE INTO robot_outbox(event_id,rule_id,name,engine,order_id,strategy_id,strategy_name,target_draw,event_time,created,request,message,status,recipient_id,recipient_name,push_cents,last_error,platform_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(event,rule['id'],rule['name'],engine,o['id'],context['strategy_id'],context['strategy_name'],o['target_draw'],when,utcnow(),json.dumps(wire,ensure_ascii=False),message,'pending' if valid else 'failed',recipient['id'],recipient['username'],own_context['stake_cents'],'' if valid else '按比例计算的下单金额超出1—20000U，未发送',recipient['platform_id']));added+=cur.rowcount
        if cur.rowcount:
         oid=cur.lastrowid
-        if subscription:c.execute('UPDATE robot_outbox SET subscription_id=?,money_plan_snapshot=? WHERE id=?',(subscription['id'],snapshot,oid))
+        if subscription:
+         c.execute('UPDATE robot_outbox SET subscription_id=?,money_plan_snapshot=?,settlement_retry=? WHERE id=?',(subscription['id'],snapshot,int(retry_recipient is not None),oid))
+         if retry_recipient is not None:
+          c.execute('DELETE FROM robot_capture_skips WHERE engine=? AND order_id=? AND account_id=? AND bot_id=? AND strategy_id=?',(engine,o['id'],mapping['account_id'],mapping['bot_id'],context['strategy_id']))
         c.execute('UPDATE robot_outbox SET member_odds=?,member_user_id=?,simulation_cents=? WHERE id=?',(o['odds_json'] if engine=='signal' else json.dumps(self.service.cfg['odds']),recipient['user_id'],o['stake'],oid))
         if mapping:
          c.execute('UPDATE robot_outbox SET follow_account_id=?,bot_id=?,config_version=(SELECT version FROM robot_accounts WHERE id=?) WHERE id=?',(mapping['account_id'],mapping['bot_id'],mapping['account_id'],oid))
@@ -333,6 +375,10 @@ class RobotSignals(Accounts,Platforms):
         if sealed:c.execute("UPDATE robot_outbox SET status='cancelled',last_error='合并窗口已关闭，晚到订单不重复发送',finished=? WHERE id=?",(utcnow(),oid))
         elif not valid or c.execute("SELECT 1 FROM robot_outbox WHERE recipient_id=? AND target_draw=? AND status='failed' AND push_cents NOT BETWEEN 100 AND 2000000",(recipient['id'],o['target_draw'])).fetchone():c.execute("UPDATE robot_outbox SET status='failed',last_error='策略金额超出1—20000U，接收目标本期整批未发送，请核对策略金额',finished=? WHERE recipient_id=? AND target_draw=? AND status IN ('pending','retry','failed')",(utcnow(),recipient['id'],o['target_draw']))
       break
+   done=time.perf_counter()
+   if done-started>=2:
+    timing={'service_lock_wait_ms':round((locked-started)*1000),'database_write_wait_ms':round((writable-locked)*1000),'capture_work_ms':round((done-writable)*1000),'queued_orders':added}
+    c.execute("INSERT INTO jobs(started,finished,kind,status,details) VALUES(?,?,'robot_capture_timing','slow',?)",(datetime.fromtimestamp(now,timezone.utc).isoformat(),utcnow(),json.dumps(timing)))
   return added
  def queue_test(self,body,user=None,ip=''):
   rule=validate_rule(body['rule']);request_id=body.get('request_id','')
@@ -344,11 +390,12 @@ class RobotSignals(Accounts,Platforms):
    if user:self.service.auth.audit(c,user['id'],'robot_test','robot',ip)
   return {'ok':True,'event_id':wire['event_id'],'note':'测试已排队，信号类型为TEST_SIGNAL；请在发送记录查看接口接收结果'}
  def deliver_one(self,platform_id=None):
-  now=int(time.time());row=None;cfg=self.config()
+  row=None;cfg=self.config()
   with self.db.tx() as c:
+   now=int(time.time())
    c.execute("UPDATE robot_outbox SET status='expired',last_error='已超过信号有效期，未发送',finished=? WHERE status IN ('pending','retry') AND event_time<?",(utcnow(),now-cfg['max_age_seconds']))
    c.execute("UPDATE robot_outbox SET status='retry',next_attempt=? WHERE status='sending' AND COALESCE(lease_until,0)<=?",(now,now))
-   candidate=c.execute("SELECT o.* FROM robot_outbox o WHERE status IN ('pending','retry') AND next_attempt<=? AND (is_test=1 OR ?=1) AND (? IS NULL OR platform_id=?) AND NOT EXISTS(SELECT 1 FROM robot_outbox busy WHERE busy.status='sending' AND busy.platform_id=o.platform_id AND busy.recipient_id=o.recipient_id) ORDER BY id LIMIT 1",(now,int(cfg['enabled']),platform_id,platform_id)).fetchone()
+   candidate=c.execute("SELECT o.* FROM robot_outbox o WHERE status IN ('pending','retry') AND next_attempt<=? AND (is_test=1 OR ?=1) AND (? IS NULL OR platform_id=?) AND NOT EXISTS(SELECT 1 FROM robot_settlement_retries w WHERE w.recipient_id=o.recipient_id AND w.target_draw=o.target_draw AND o.status='pending' AND NOT EXISTS(SELECT 1 FROM robot_batch_items i WHERE i.outbox_id=o.id)) AND NOT EXISTS(SELECT 1 FROM robot_outbox busy WHERE busy.status='sending' AND busy.platform_id=o.platform_id AND busy.recipient_id=o.recipient_id) ORDER BY id LIMIT 1",(now,int(cfg['enabled']),platform_id,platform_id)).fetchone()
    if not candidate:return False
    row=dict(candidate)
    # Freeze the destination while selecting the batch; a concurrent platform
@@ -381,6 +428,13 @@ class RobotSignals(Accounts,Platforms):
     if row['is_test']:wire=json.loads(row['request'])
     else:
      wire['payload']={'symbol':'PC28','text':message}
+     from .order_netting import preview
+     plan=preview(members)
+     if plan['execution_cents']<plan['original_cents']:
+      wire['netting']=plan
+      wire['payload']['text']=plan['text']
+      wire.pop('execution_callback',None)
+      wire.pop('orders',None)
     c.execute('INSERT INTO robot_batches(id,request,created,endpoint) VALUES(?,?,?,?)',(batch_id,json.dumps(wire,ensure_ascii=False),utcnow(),platform['endpoint']))
     if not row['is_test']:c.execute('INSERT INTO robot_delivery_slots VALUES(?,?,?)',(row['recipient_id'],row['target_draw'],batch_id))
     for r in members:c.execute('INSERT INTO robot_batch_items VALUES(?,?)',(r['id'],batch_id))
@@ -390,19 +444,29 @@ class RobotSignals(Accounts,Platforms):
     rest_reason=live_guard(c,dict(latest_draw) if latest_draw else {},datetime.now(timezone.utc),self.service.cfg)
     if rest_reason:
      c.execute("UPDATE robot_outbox SET status='cancelled',last_error=?,finished=? WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)",('延迟发送前检查：'+rest_reason,utcnow(),batch_id));return True
-    scheduled=row.get('scheduled_at')
-    if not scheduled:
-     latest_created=max(datetime.fromisoformat(r['created']).timestamp() for r in members)
-     previous=c.execute("SELECT value FROM runtime_state WHERE key='robot_last_delay'").fetchone()
-     choices=[n for n in range(cfg['delay_min_seconds'],cfg['delay_max_seconds']+1) if not previous or n!=int(previous[0])]
-     chosen=choices[secrets.randbelow(len(choices))]
-     c.execute("INSERT OR REPLACE INTO runtime_state(key,value,updated) VALUES('robot_last_delay',?,?)",(str(chosen),utcnow()))
-     due=latest_created+chosen;scheduled=datetime.fromtimestamp(due,timezone.utc).isoformat()
-     c.execute('UPDATE robot_outbox SET scheduled_at=?,next_attempt=MAX(next_attempt,?) WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)',(scheduled,int(math.ceil(due)),batch_id))
-    if datetime.fromisoformat(scheduled).timestamp()>time.time():return False
     event_time=min(r['event_time'] for r in members)
     previous=wire.get('expires_at')
     deadline=draw_deadline(c,row['target_draw'],event_time,cfg['max_age_seconds'],previous,latest_draw)
+    scheduled=row.get('scheduled_at')
+    clock=time.time()
+    # Re-evaluate pre-send delays against the latest confirmed draw schedule.
+    urgent=deadline and deadline['draw_at']-clock<RANDOM_DELAY_MIN_DRAW_SECONDS
+    if urgent and (not scheduled or row['attempts']==0 and datetime.fromisoformat(scheduled).timestamp()>clock):
+     scheduled=datetime.fromtimestamp(clock,timezone.utc).isoformat()
+     c.execute('UPDATE robot_outbox SET scheduled_at=?,next_attempt=? WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)',(scheduled,int(clock),batch_id))
+    elif not scheduled:
+     latest_created=max(datetime.fromisoformat(r['created']).timestamp() for r in members)
+     last_delay=c.execute("SELECT value FROM runtime_state WHERE key='robot_last_delay'").fetchone()
+     choices=[n for n in range(cfg['delay_min_seconds'],cfg['delay_max_seconds']+1) if not last_delay or n!=int(last_delay[0])]
+     chosen=choices[secrets.randbelow(len(choices))]
+     c.execute("INSERT OR REPLACE INTO runtime_state(key,value,updated) VALUES('robot_last_delay',?,?)",(str(chosen),utcnow()))
+     due=latest_created+chosen
+     if deadline:
+      # Wake at the first whole second inside the urgent window.
+      due=min(due,deadline['draw_at']-RANDOM_DELAY_MIN_DRAW_SECONDS+1)
+     scheduled=datetime.fromtimestamp(due,timezone.utc).isoformat()
+     c.execute('UPDATE robot_outbox SET scheduled_at=?,next_attempt=MAX(next_attempt,?) WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)',(scheduled,int(math.ceil(due)),batch_id))
+    if datetime.fromisoformat(scheduled).timestamp()>time.time():return False
     if latest_draw and latest_draw['id']>=row['target_draw']:
      reason='延迟发送前该期已开奖，不再发送'
     elif min(event_time+cfg['max_age_seconds'],previous if previous is not None else math.inf)<=time.time():
@@ -421,7 +485,7 @@ class RobotSignals(Accounts,Platforms):
      return True
     wire.update(deadline)
     c.execute('UPDATE robot_batches SET request=? WHERE id=?',(json.dumps(wire,ensure_ascii=False),batch_id))
-    required=bool(platform.get('execution_required') or 'execution_callback' in wire)
+    required=not wire.get('netting') and bool(platform.get('execution_required') or 'execution_callback' in wire)
     callback_url=''
     if required:
      from .robot_platforms import execution_callback_origin
@@ -429,44 +493,68 @@ class RobotSignals(Accounts,Platforms):
      except ValueError as error:
       c.execute("UPDATE robot_outbox SET status='cancelled',last_error=?,finished=? WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)",
                 (str(error),utcnow(),batch_id));return True
+    if not row['is_test'] and getattr(self.service,'trend_risk',None):
+     from .trend_risk import admit as trend_admit
+     trend_reason=next((reason for member in members if member.get('bot_id') is not None and (reason:=trend_admit(c,member['bot_id'],member['strategy_id'],member['target_draw'],'send'))),None)
+     if trend_reason:
+      c.execute("UPDATE robot_outbox SET status='cancelled',last_error=?,finished=? WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)",(trend_reason+'；合并消息整体取消',utcnow(),batch_id));return True
     from .member_orders import admit as member_admit
-    funds_reason=member_admit(c,members)
+    from .order_netting import effective
+    execution_members=[effective(c,m) for m in members]
+    execution_members=[m for m in execution_members if m['push_cents']>0]
+    if not execution_members and wire.get('netting'):
+     from .member_orders import import_signal
+     at=utcnow()
+     for member in members:import_signal(c,self.service,member,batch_id,at,at)
+     c.execute("UPDATE robot_outbox SET status='sent',last_error='全额对冲，无需发送',finished=?,accepted_at=? WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)",(at,at,batch_id))
+     return True
+    funds_reason=member_admit(c,execution_members)
     if funds_reason:
      c.execute("UPDATE robot_outbox SET status='cancelled',last_error=?,finished=? WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)",(funds_reason,utcnow(),batch_id))
      return True
     if row.get('bot_id') is not None:
-     risk_reason=robot_risk.admit(c,row['bot_id'],members)
+     risk_reason=robot_risk.admit(c,row['bot_id'],execution_members)
      if risk_reason:
       c.execute("""UPDATE robot_outbox SET status='cancelled',last_error=?,finished=?
                    WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)""",
                 (risk_reason,utcnow(),batch_id));return True
     c.executemany('INSERT OR IGNORE INTO robot_risk_holds VALUES(?,?,?)',
-                  ((member['id'],member['bot_id'] or 0,member['push_cents']) for member in members))
+                  ((member['id'],member['bot_id'] or 0,member['push_cents']) for member in execution_members))
     order_confirmation.attach(c,wire,members,required,callback_url)
     if required:wire['execution_callback']['platform_id']=row['platform_id']
     c.execute('UPDATE robot_batches SET request=? WHERE id=?',(json.dumps(wire,ensure_ascii=False),batch_id))
    frozen=c.execute('SELECT endpoint FROM robot_batches WHERE id=?',(batch_id,)).fetchone();endpoint=frozen['endpoint'] if frozen and frozen['endpoint'] else platform['endpoint']
    sent_at=utcnow()
    c.execute("UPDATE robot_outbox SET status='sending',attempts=attempts+1,lease_until=?,sent_at=? WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)",(now+cfg['timeout_seconds']+30,sent_at,batch_id))
-  status=None;error='';retry=False;attempted=False
+  status=None;error='';retry=False;attempted=False;request_ms=None
   try:
    token=self.platform_secret(row['platform_id']).read();wire['timestamp']=int(time.time())
    if 'expires_at' in wire:
     wire['remaining_seconds']=wire['expires_at']-wire['timestamp']
     if wire['remaining_seconds']<=0:raise SignalExpired()
    data=json.dumps(wire,ensure_ascii=False,allow_nan=False).encode();req=urllib.request.Request(endpoint,data=data,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json','Accept':'application/json'},method='POST');opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-   attempted=True
+   attempted=True;request_started=time.perf_counter()
    with opener.open(req,timeout=cfg['timeout_seconds']) as response:status=response.status
   except SignalExpired:error='超过本期有效期，未发送';status=410
   except urllib.error.HTTPError as e:status=e.code;error=receiver_error(e);retry=status in (408,425,429) or status>=500
   except (urllib.error.URLError,TimeoutError,OSError):error='无法连接机器人接口或请求超时';retry=True
   except Exception:error='机器人密钥读取或请求构建失败'
+  if attempted:request_ms=round((time.perf_counter()-request_started)*1000)
+  writeback_started=time.perf_counter()
   uncertain_rejection=status==400 and error=='接收端返回 HTTP 400'
   attempts=row['attempts']+1;success=status is not None and 200<=status<300
   state='sent' if success else 'expired' if status==410 and 'expires_at' in wire else 'retry' if retry and attempts<cfg['max_attempts'] else 'failed';delay=min(60,5*2**(attempts-1))
   with self.service.lock,self.db.tx() as c:
    finished=utcnow()
+   writeback_ms=round((time.perf_counter()-writeback_started)*1000)
+   if not row['is_test']:
+    queued_ms=round(max(0,max(datetime.fromisoformat(r['created']).timestamp()-r['event_time'] for r in members))*1000)
+    schedule_lag_ms=round(max(0,datetime.fromisoformat(sent_at).timestamp()-datetime.fromisoformat(scheduled).timestamp())*1000)
+    if max(queued_ms,schedule_lag_ms,request_ms or 0,writeback_ms)>=2000:
+     timing={'batch_id':batch_id,'target_draw':row['target_draw'],'platform_id':row['platform_id'],'signal_to_queue_ms':queued_ms,'schedule_lag_ms':schedule_lag_ms,'request_ms':request_ms,'writeback_wait_ms':writeback_ms,'http_status':status}
+     c.execute("INSERT INTO jobs(started,finished,kind,status,details) VALUES(?,?,'robot_timing','slow',?)",(sent_at,finished,json.dumps(timing)))
    c.execute('UPDATE robot_outbox SET status=?,last_status=?,last_error=?,next_attempt=?,finished=?,accepted_at=? WHERE id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)',(state,status,'' if success else error,int(time.time())+delay,finished if state in ('sent','failed','expired') else None,finished if success else None,batch_id))
+   order_confirmation.reconcile_submission_receipts(c)
    if success:
     from .member_orders import import_signal,settle
     for member in c.execute('SELECT o.* FROM robot_outbox o JOIN robot_batch_items i ON i.outbox_id=o.id WHERE i.batch_id=? AND NOT EXISTS(SELECT 1 FROM robot_execution e WHERE e.outbox_id=o.id) ORDER BY o.id',(batch_id,)).fetchall():import_signal(c,self.service,member,batch_id,sent_at,finished)
@@ -478,6 +566,7 @@ class RobotSignals(Accounts,Platforms):
    if not success and state in ('failed','expired') and not row['is_test']:
     for member in members:
      if uncertain_rejection:
+      if c.execute("SELECT 1 FROM robot_outbox WHERE id=? AND status='sent' AND accepted_at IS NOT NULL",(member['id'],)).fetchone():continue
       changed=c.execute("UPDATE robot_execution SET status='unconfirmed',detail=?,updated=? WHERE outbox_id=? AND status='awaiting'",
                         ('接收端返回 HTTP 400，是否已创建任务尚待核对',utcnow(),member['id'])).rowcount
       if changed or not c.execute('SELECT 1 FROM robot_execution WHERE outbox_id=?',(member['id'],)).fetchone():
@@ -492,6 +581,10 @@ class RobotSignals(Accounts,Platforms):
   with self.db.tx() as c:
    row=c.execute("SELECT * FROM robot_outbox WHERE id=? AND status IN ('failed','retry') AND NOT EXISTS (SELECT 1 FROM robot_hidden_records h WHERE h.outbox_id=robot_outbox.id)",(key,)).fetchone()
    if not row:raise ValueError('该记录不能重试')
+   if not row['is_test']:
+    batch=c.execute('SELECT batch_id FROM robot_batch_items WHERE outbox_id=?',(key,)).fetchone()
+    selector='o.id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)' if batch else 'o.id=?'
+    if c.execute("SELECT 1 FROM robot_outbox o JOIN robot_execution e ON e.outbox_id=o.id WHERE "+selector+" AND e.status IN ('submitted','unconfirmed') LIMIT 1",(batch[0] if batch else key,)).fetchone():raise ValueError('执行状态待核对，禁止重复发送；请先核对接收端任务')
    if time.time()-row['event_time']>cfg['max_age_seconds']:raise ValueError('信号已过期，不再补发')
    if not row['is_test']:
     if not cfg['enabled']:raise ValueError('请先启用机器人推送')
@@ -512,11 +605,18 @@ class RobotSignals(Accounts,Platforms):
   if scope is not None:
    filters.append("member_user_id IN (SELECT member_id FROM web_member_access WHERE admin_id=?)");args.append(scope)
   where=' AND '.join(filters);args=tuple(args)
-  source="""(SELECT o.*,i.batch_id,COALESCE(i.batch_id,CASE WHEN o.is_test=1 THEN 'test:'||o.id ELSE 'queued:'||o.recipient_id||':'||o.target_draw||':'||o.status END) message_group FROM robot_outbox o LEFT JOIN robot_batch_items i ON i.outbox_id=o.id WHERE NOT EXISTS (SELECT 1 FROM robot_hidden_records h WHERE h.outbox_id=o.id) ORDER BY o.id)"""
+  source="""(SELECT o.*,i.batch_id,CASE WHEN h.outbox_id IS NOT NULL AND """+robot_risk.UNCERTAIN_SQL+""" THEN 1 ELSE 0 END needs_reconciliation,COALESCE(i.batch_id,CASE WHEN o.is_test=1 THEN 'test:'||o.id ELSE 'queued:'||o.recipient_id||':'||o.target_draw||':'||o.status END) message_group FROM robot_outbox o LEFT JOIN robot_batch_items i ON i.outbox_id=o.id LEFT JOIN robot_execution e ON e.outbox_id=o.id LEFT JOIN robot_risk_holds h ON h.outbox_id=o.id WHERE NOT EXISTS (SELECT 1 FROM robot_hidden_records h WHERE h.outbox_id=o.id) ORDER BY o.id)"""
   total=self.db.query('SELECT COUNT(*) n FROM (SELECT message_group FROM '+source+' WHERE '+where+' GROUP BY message_group)',args)[0]['n'];pages=max(1,(total+size-1)//size);page=min(page,pages)
-  rows=self.db.query("SELECT MAX(id) id,MAX(event_id) event_id,MAX(name) name,GROUP_CONCAT(DISTINCT strategy_name) strategy_name,MAX(target_draw) target_draw,MIN(created) created,GROUP_CONCAT(message,' ') message,MAX(status) status,MAX(attempts) attempts,MAX(last_status) last_status,MAX(last_error) last_error,MAX(finished) finished,MAX(is_test) is_test,MAX(recipient_id) recipient_id,MAX(recipient_name) recipient_name,MAX(platform_id) platform_id,MAX(follow_account_id) follow_account_id,MAX(bot_id) bot_id,MAX(batch_id) batch_id,MIN(created) cached_at,MAX(scheduled_at) scheduled_at,MAX(sent_at) sent_at,MAX(accepted_at) accepted_at,COUNT(*) order_count FROM "+source+' WHERE '+where+' GROUP BY message_group ORDER BY MAX(id) DESC LIMIT ? OFFSET ?',(*args,size,(page-1)*size))
+  rows=self.db.query("SELECT MAX(id) id,MAX(event_id) event_id,MAX(name) name,GROUP_CONCAT(DISTINCT strategy_name) strategy_name,MAX(target_draw) target_draw,MIN(created) created,GROUP_CONCAT(message,' ') message,MAX(status) status,MAX(attempts) attempts,MAX(last_status) last_status,MAX(last_error) last_error,MAX(finished) finished,MAX(is_test) is_test,MAX(recipient_id) recipient_id,MAX(recipient_name) recipient_name,MAX(platform_id) platform_id,MAX(follow_account_id) follow_account_id,MAX(bot_id) bot_id,MAX(batch_id) batch_id,MIN(created) cached_at,MAX(scheduled_at) scheduled_at,MAX(sent_at) sent_at,MAX(accepted_at) accepted_at,MAX(needs_reconciliation) needs_reconciliation,COUNT(*) order_count FROM "+source+' WHERE '+where+' GROUP BY message_group ORDER BY MAX(id) DESC LIMIT ? OFFSET ?',(*args,size,(page-1)*size))
   names={p['id']:p['name'] for p in self.platforms()}
   for r in rows:
+   if r['batch_id']:
+    frozen=self.db.query('SELECT request FROM robot_batches WHERE id=?',(r['batch_id'],))
+    plan=json.loads(frozen[0]['request']).get('netting') if frozen else None
+    if plan:
+     r['original_message']=r['message']
+     r['message']=plan['text'] or '全额对冲，无需发送'
+     r['netting']=plan
    r['platform_name']=names.get(r['platform_id'],'未知平台');a=self.db.query('SELECT name,external_account_id FROM robot_accounts WHERE id=?',(r['follow_account_id'],));b=self.db.query('SELECT name,external_bot_key FROM robot_bots WHERE id=?',(r['bot_id'],));r.update(account_name=a[0]['name'] if a else '历史账号',external_account_id=a[0]['external_account_id'] if a else None,bot_name=b[0]['name'] if b else '历史机器人',external_bot_key=b[0]['external_bot_key'] if b else None)
   return {'rows':rows,'total':total,'page':page,'pages':pages,'page_size':size}
  def batch_detail(self,key):
@@ -525,6 +625,12 @@ class RobotSignals(Accounts,Platforms):
   row=row[0];batch=row['batch_id']
   selection='o.id IN (SELECT outbox_id FROM robot_batch_items WHERE batch_id=?)' if batch else 'o.id=?'
   items=self.db.query('SELECT o.id,o.id AS outbox_id,o.strategy_name,o.simulation_cents,o.push_cents,o.message,o.status,o.last_error,o.sent_at,o.accepted_at,e.status AS execution_status,e.detail AS execution_detail FROM robot_outbox o LEFT JOIN robot_execution e ON e.outbox_id=o.id WHERE '+selection+' ORDER BY o.id',(batch or row['id'],))
+  from .order_netting import effective
+  with self.db.tx() as c:
+   for item in items:
+    actual=effective(c,item)
+    item['execution_cents']=actual['push_cents']
+    item['execution_message']=actual['message']
   wire=json.loads(row['request'])
   if batch:
    stored=self.db.query('SELECT request FROM robot_batches WHERE id=?',(batch,))
@@ -560,7 +666,11 @@ class RobotSignals(Accounts,Platforms):
   while not self.service.stop.wait(.5):
    try:
     from .member_orders import sync
+    started=time.perf_counter()
     sync(self.service)
+    settled=time.perf_counter()
+    if settled-started>=2:
+     self.db.log_job('robot_settlement_timing','slow',{'settlement_ms':round((settled-started)*1000)})
     self.capture()
     for platform in self.platforms():
      key=platform['id'];worker=self.platform_workers.get(key)

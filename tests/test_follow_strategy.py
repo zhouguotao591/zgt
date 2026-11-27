@@ -71,7 +71,7 @@ class FollowTests(unittest.TestCase):
   orders=self.s.db.query('SELECT * FROM custom_orders ORDER BY id');self.assertEqual([o['stake'] for o in orders],[25000,30000,25000]);self.assertTrue(all(o['status']=='settled' for o in orders))
   self.assertEqual(order_page(self.s.db,self.s.cfg,key,active_only=False)['total'],3);self.assertEqual(len(self.s.db.query("SELECT * FROM custom_ledger WHERE kind='settle'")),3)
  def test_edit_guards_persistence_and_money_modes(self):
-  key,value=self.create();self.enable(key)
+  key,value=self.create(base_cents=50000,loss_increment_cents=10000,multiplier_hundredths=200);self.enable(key)
   with self.assertRaises(ValueError):save(self.s,{'id':key,'name':'edit','settings':value})
   tick(self.s.db,self.s.cfg,self.now);control(self.s,{'id':key,'enabled':False})
   with self.assertRaises(ValueError):save(self.s,{'id':key,'name':'edit','settings':value})
@@ -113,4 +113,15 @@ class FollowTests(unittest.TestCase):
  def test_edited_follow_preserves_balance_and_catalog_type(self):
   key,rule=self.create('majority');changed={**rule,'lookback':50};save(self.s,{'id':key,'name':'edited','settings':changed});row=next(r for r in catalog(self.s.db,self.s.cfg)['strategies'] if r['id']==key)
   self.assertEqual(row['editor_type'],'majority');self.assertEqual(row['settings']['lookback'],50);self.assertEqual(row['stats']['balance'],100000)
+
+ def test_majority_axis_selection_enables_and_follows_both_axes(self):
+  size,_=self.create('majority',axis='size',lookback=10,win_limit=0)
+  parity,_=self.create('majority',axis='parity',lookback=10,win_limit=0)
+  self.enable(size);self.enable(parity)
+  tick(self.s.db,self.s.cfg,self.now)
+  orders=self.s.db.query('SELECT strategy,direction,stake FROM custom_orders')
+  self.assertEqual(len(orders),2)
+  self.assertEqual({o['direction'] for o in orders},{'大','单'})
+  self.assertEqual({o['stake'] for o in orders},{10000})
+
 if __name__=='__main__':unittest.main()

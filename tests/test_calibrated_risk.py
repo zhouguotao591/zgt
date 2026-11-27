@@ -1,15 +1,15 @@
 import unittest
-from test_robot_accounts import AccountTests
+import test_robot_accounts as account_fixture
 from pc28 import robot_risk
 from pc28.member_orders import entry
 
 
 class CalibratedRiskTests(unittest.TestCase):
-    setUp=AccountTests.setUp
-    tearDown=AccountTests.tearDown
-    member=AccountTests.member
-    body=AccountTests.body
-    create=AccountTests.create
+    setUp=account_fixture.AccountTests.setUp
+    tearDown=account_fixture.AccountTests.tearDown
+    member=account_fixture.AccountTests.member
+    body=account_fixture.AccountTests.body
+    create=account_fixture.AccountTests.create
     policy={'capital':100000,'loss_mode':'percent','loss_limit':5000,
             'profit_target':50000,'trailing_bps':5000}
 

@@ -1,18 +1,19 @@
 import json,time,unittest
 from datetime import datetime,timedelta,timezone
 from unittest.mock import patch
-from test_robot_signals import RobotTests
+import test_robot_signals as robot_fixture
 from pc28 import robot_risk
 from pc28.member_orders import sync
 from pc28.order_confirmation import receive,UI_SUBMISSION_ATTEMPTED
 
 class DrawSettlementTests(unittest.TestCase):
-    setUp=RobotTests.setUp
-    tearDown=RobotTests.tearDown
-    permit=RobotTests.permit
-    member=RobotTests.member
-    order=RobotTests.order
-    ready=RobotTests.ready
+    setUp=robot_fixture.RobotTests.setUp
+    tearDown=robot_fixture.RobotTests.tearDown
+    permit=robot_fixture.RobotTests.permit
+    member=robot_fixture.RobotTests.member
+    order=robot_fixture.RobotTests.order
+    prepare_draw_timer=robot_fixture.RobotTests.prepare_draw_timer
+    ready=robot_fixture.RobotTests.ready
 
     def prepare(self,submitted=True):
         self.s.robot=self.r

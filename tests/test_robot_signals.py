@@ -15,7 +15,7 @@ class MemorySecret:
 
 class RobotTests(unittest.TestCase):
  def setUp(self):
-  self.tmp=tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent/'data');self.root=Path(self.tmp.name);cfg=copy.deepcopy(DEFAULT);cfg['collector']['enabled']=False;cfg['trend_simulation']['enabled_axes']=['size','parity'];(self.root/'config.json').write_text(json.dumps(cfg));self.s=Service(self.root);self.r=RobotSignals(self.s,MemorySecret());self.r.save_rule(self.r.defaults());self.r.save_config({**self.r.config(),'enabled':True,'merge_wait_seconds':0})
+  self.tmp=tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent/'data');self.root=Path(self.tmp.name);cfg=copy.deepcopy(DEFAULT);cfg['collector']['enabled']=False;cfg['collector']['maintenance_guard_enabled']=False;cfg['trend_simulation']['enabled_axes']=['size','parity'];(self.root/'config.json').write_text(json.dumps(cfg));self.s=Service(self.root);self.r=RobotSignals(self.s,MemorySecret());self.r.save_rule(self.r.defaults());self.r.save_config({**self.r.config(),'enabled':True,'merge_wait_seconds':0})
  def tearDown(self):self.tmp.cleanup()
  def permit(self,axis):
   if not self.r.bindings():
@@ -23,7 +23,33 @@ class RobotTests(unittest.TestCase):
   self.r.push_control({'id':axis,'enabled':True})
  def order(self,axis='size',direction='大',stake=1000,target=999,age=5):
   with self.s.db.tx() as c:return c.execute("INSERT INTO trend_orders(strategy,target_draw,cutoff_draw,created,direction,stake,status,cycle,step) VALUES(?,?,?,?,?,?,'pending',1,1)",(axis,target,target-1,(datetime.now(timezone.utc)-timedelta(seconds=age)).isoformat(),direction,stake)).lastrowid
- def ready(self):
+ def prepare_draw_timer(self,target=None,force=False):
+  now=datetime.now(timezone.utc)
+  if target is None:
+   pending=self.s.db.query("SELECT target_draw FROM robot_outbox WHERE status IN ('pending','retry') ORDER BY id LIMIT 1")
+   if not pending:return
+   target=pending[0]['target_draw']
+  timer=self.s.db.query("SELECT value FROM runtime_state WHERE key='draw_timer'")
+  preserve=False
+  if not force and timer:
+   try:preserve=json.loads(timer[0]['value']).get('next_draw_id')==target
+   except (TypeError,ValueError):pass
+  latest=self.s.db.query('SELECT id FROM draws ORDER BY id DESC LIMIT 1')
+  latest_id=latest[0]['id'] if latest else None
+  if latest_id is not None and latest_id>=target:return
+  if latest_id is None or latest_id<target-1:
+   previous_at=now-timedelta(seconds=210)
+   self.s.db.import_records([{'id':target-1,'time':previous_at.isoformat(),'numbers':list(range(1,21))}],'test')
+   latest_id=target-1
+  if latest_id!=target-1:return
+  if preserve:return
+  next_at=now+timedelta(seconds=210)
+  plan={'next_draw_id':target,'next_draw_at':next_at.isoformat()}
+  with self.s.db.tx() as c:
+   c.execute("INSERT OR REPLACE INTO runtime_state(key,value,updated) VALUES('draw_timer',?,?)",(json.dumps(plan),now.isoformat()))
+ def ready(self,target=None,seed_draw=True):
+  # Transport tests use a matching confirmed preceding draw and live timer.
+  if seed_draw:self.prepare_draw_timer(target)
   # Existing transport tests run after the new randomized cache delay has elapsed.
   at=(datetime.now(timezone.utc)-timedelta(seconds=70)).isoformat()
   with self.s.db.tx() as c:
@@ -48,6 +74,29 @@ class RobotTests(unittest.TestCase):
     deadline=draw_deadline(c,999,now,180,now+35)
     self.assertEqual(deadline['expires_at'],now+35)
     self.assertIsNone(draw_deadline(c,998,now,180))
+ def check_random_delay_cutoff(self,remaining):
+  self.s.cfg['collector']['maintenance_guard_enabled']=False
+  self.permit('size');self.order();self.assertEqual(self.r.capture(),1)
+  now=int(time.time())
+  dt=lambda stamp:datetime.fromtimestamp(stamp,timezone.utc).isoformat()
+  self.s.db.import_records([{'id':998,'time':dt(now-60),'numbers':list(range(1,21))}],'test')
+  plan={'next_draw_id':999,'next_draw_at':dt(now+remaining)}
+  with self.s.db.tx() as c:
+   c.execute("INSERT OR REPLACE INTO runtime_state VALUES('draw_timer',?,?)",(json.dumps(plan),dt(now)))
+   c.execute("UPDATE robot_outbox SET created=?",(dt(now),))
+  with patch('pc28.robot_signals.time.time',return_value=now),patch('pc28.robot_signals.secrets.randbelow',return_value=0) as jitter,patch('pc28.robot_signals.urllib.request.build_opener') as opener:
+   opener.return_value.open.return_value.__enter__.return_value.status=202
+   self.assertEqual(self.r.deliver_one(),remaining<150)
+   self.assertEqual(jitter.call_count,int(remaining>=150))
+   self.assertEqual(opener.call_count,int(remaining<150))
+  self.assertEqual(self.s.db.query('SELECT scheduled_at FROM robot_outbox')[0]['scheduled_at'],dt(now+int(remaining==150)))
+
+ def test_random_delay_skipped_below_150_seconds(self):
+  self.check_random_delay_cutoff(149)
+
+ def test_random_delay_wakes_at_threshold(self):
+  self.check_random_delay_cutoff(150)
+
  def test_delivery_carries_deadline_and_does_not_retry_after_expiry(self):
   self.permit('size');self.order();self.r.capture();self.ready()
   now=int(time.time())
@@ -61,16 +110,16 @@ class RobotTests(unittest.TestCase):
   with patch('pc28.maintenance.live_guard',return_value=''),patch('pc28.robot_signals.urllib.request.build_opener') as build:
    opener=build.return_value
    opener.open.side_effect=TimeoutError
-   self.assertTrue(self.r.deliver_one())
+   with patch('pc28.robot_signals.time.time',return_value=now):self.assertTrue(self.r.deliver_one())
    payload=json.loads(opener.open.call_args.args[0].data)
    self.assertEqual((payload['target_draw'],payload['draw_at'],payload['expires_at']),(999,now+50,now+40))
    self.assertEqual(payload['remaining_seconds'],payload['expires_at']-payload['timestamp'])
    set_plan(now+5)
-   self.assertTrue(self.r.deliver_one())
+   with patch('pc28.robot_signals.time.time',return_value=now+10):self.assertTrue(self.r.deliver_one())
    self.assertEqual(opener.open.call_count,1)
    self.assertEqual(self.r.records({})['rows'][0]['status'],'expired')
  def test_pending_order_sends_once_after_fallback_time_arrives(self):
-  self.permit('size');self.order();self.r.capture();self.ready()
+  self.permit('size');self.order();self.r.capture();self.ready(seed_draw=False)
   previous=datetime(2026,11,9,12,36,tzinfo=timezone.utc)
   deadline=previous+timedelta(seconds=216)
   self.s.db.import_records([{'id':998,'time':previous.isoformat(),'numbers':list(range(1,21))}],'test')
@@ -124,7 +173,8 @@ class RobotTests(unittest.TestCase):
   self.assertEqual(len(self.received),1);headers,wire=self.received[0];self.assertEqual(wire['payload']['text'],'大10 单10');self.assertEqual(headers['Authorization'],'Bearer test-token-not-real-123');self.assertEqual(wire['signal_type'],'BUY_SIGNAL');self.assertAlmostEqual(wire['timestamp'],time.time(),delta=3);self.assertEqual({r['status'] for r in self.s.db.query('SELECT status FROM robot_outbox')},{'sent'})
  def test_different_draws_not_combined(self):
   self.permit('size');self.order(target=999);self.order(target=1000);self.r.capture()
-  with self.fake_send([200]):self.r.deliver_one();self.r.deliver_one()
+  with self.fake_send([200]):
+   self.r.deliver_one();self.ready(target=1000);self.r.deliver_one()
   self.assertEqual(len(self.received),2)
  def test_retry_keeps_batch_event_and_membership(self):
   self.permit('size');self.permit('parity');self.order();self.order('parity','双',1250);self.r.capture()
@@ -207,7 +257,7 @@ class RobotTests(unittest.TestCase):
   for i,cents in enumerate([50000,75000,100000,75500]):self.order(stake=cents,target=1000+i)
   self.r.capture()
   with self.fake_send([202]):
-   for _ in range(4):self.r.deliver_one()
+   for target in range(1000,1004):self.ready(target=target);self.r.deliver_one()
   self.assertEqual([w['payload']['text'] for _,w in self.received],['大250','大375','大500','大378'])
   self.assertEqual(member_stake({'mode':'ratio','ratio_units':10000},0,75000),75000);self.assertEqual(member_stake({'mode':'ratio','ratio_units':1},0,100),100)
  def test_fixed_format_ignores_saved_template_and_rules_disabled(self):

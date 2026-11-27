@@ -15,6 +15,7 @@ class MemberOrderTests(unittest.TestCase):
  binding=fixture.RobotTests.binding
  order=fixture.RobotTests.order
  fake_send=fixture.RobotTests.fake_send
+ prepare_draw_timer=fixture.RobotTests.prepare_draw_timer
  ready=fixture.RobotTests.ready
 
  def user_id(self):return self.r.bindings()[0]['user_id']
@@ -23,6 +24,7 @@ class MemberOrderTests(unittest.TestCase):
 
  def test_random_delay_is_cached_no_early_send_and_does_not_repeat(self):
   self.permit('size');self.order(target=999);self.r.capture()
+  self.prepare_draw_timer(999)
   with self.fake_send([202],advance=False):
    self.assertFalse(self.r.deliver_one());self.assertEqual(self.received,[])
    row=self.s.db.query('SELECT * FROM robot_outbox')[0]
@@ -34,7 +36,7 @@ class MemberOrderTests(unittest.TestCase):
    with patch('pc28.robot_signals.time.time',return_value=due+1),patch('pc28.robot_signals.utcnow',return_value=datetime.fromtimestamp(due+1,timezone.utc).isoformat()):self.assertTrue(self.r.deliver_one())
    self.assertEqual(len(self.received),1)
    result=self.r.records({})['rows'][0];self.assertEqual(result['status'],'sent');self.assertIsNotNone(result['accepted_at']);self.assertEqual(result['batch_id'],batch)
-  first_delay=round(due-created);self.order(target=1000);self.r.capture();self.assertFalse(self.r.deliver_one())
+  first_delay=round(due-created);self.order(target=1000);self.r.capture();self.prepare_draw_timer(1000,force=True);self.assertFalse(self.r.deliver_one())
   second=self.s.db.query('SELECT created,scheduled_at FROM robot_outbox ORDER BY id DESC LIMIT 1')[0]
   self.assertNotEqual(round((datetime.fromisoformat(second['scheduled_at'])-datetime.fromisoformat(second['created'])).total_seconds()),first_delay)
 
@@ -44,16 +46,19 @@ class MemberOrderTests(unittest.TestCase):
   with self.fake_send([202]):self.r.deliver_one()
   orders=self.s.db.query('SELECT * FROM member_orders ORDER BY id')
   self.assertEqual([o['stake'] for o in orders],[1000,1000]);self.assertEqual(len({o['batch_id'] for o in orders}),1)
-  self.assertEqual(self.s.db.query('SELECT balance FROM member_accounts WHERE user_id=?',(self.user_id(),))[0]['balance'],98000)
+  self.assertEqual(self.s.db.query('SELECT balance FROM member_accounts WHERE user_id=?',(self.user_id(),))[0]['balance'],198000)
   self.s.cfg['odds']['normal']=100
   drawtime=datetime.now(timezone.utc)+timedelta(seconds=210)
   self.s.db.import_records([{'id':999,'time':drawtime.isoformat(),'numbers':list(range(1,21))}],'test')
-  with self.s.db.tx() as c:finance.settle(c,(drawtime+timedelta(seconds=1)).isoformat());finance.settle(c,(drawtime+timedelta(seconds=1)).isoformat())
+  from pc28.model import utcnow
+  settle_at=(drawtime+timedelta(seconds=1)).isoformat()
+  with patch('pc28.member_orders.utcnow',return_value=settle_at):
+   with self.s.db.tx() as c:finance.settle(c,settle_at);finance.settle(c,settle_at)
   orders=self.s.db.query('SELECT * FROM member_orders ORDER BY id');self.assertEqual([o['pnl'] for o in orders],[1000,-1000])
-  account=self.s.db.query('SELECT * FROM member_accounts WHERE user_id=?',(self.user_id(),))[0];self.assertEqual(account['balance'],100000)
+  account=self.s.db.query('SELECT * FROM member_accounts WHERE user_id=?',(self.user_id(),))[0];self.assertEqual(account['balance'],200000)
   self.assertEqual(len(self.s.db.query("SELECT * FROM member_cash_ledger WHERE kind='settle'")),2)
   listing=finance.listing(self.s,{'username':'fixture','draw':999,'direction':'大','page_size':10});self.assertEqual(listing['total'],1)
-  self.assertEqual(listing['rows'][0]['before_balance'],100000);self.assertEqual(listing['rows'][0]['after_stake_balance'],99000)
+  self.assertEqual(listing['rows'][0]['before_balance'],200000);self.assertEqual(listing['rows'][0]['after_stake_balance'],199000)
   detail=listing['rows'][0]
   self.assertEqual(detail['target_draw'],999)
   self.assertEqual(detail['draw_a']+detail['draw_b']+detail['draw_c'],detail['total'])
@@ -66,15 +71,15 @@ class MemberOrderTests(unittest.TestCase):
 
  def test_failure_has_no_member_order_and_adjustments_are_audited(self):
   self.permit('size');self.fund();self.fund()
-  self.assertEqual(self.s.db.query('SELECT balance FROM member_accounts WHERE user_id=?',(self.user_id(),))[0]['balance'],100000)
+  self.assertEqual(self.s.db.query('SELECT balance FROM member_accounts WHERE user_id=?',(self.user_id(),))[0]['balance'],200000)
   self.order();self.r.capture()
   with self.fake_send([401]):self.r.deliver_one()
   self.assertEqual(self.s.db.query('SELECT * FROM member_orders'),[])
   self.fund('100','subtract-test-123','subtract')
-  with self.assertRaises(ValueError):self.fund('1000','excess-subtract-test','subtract')
-  logs=finance.listing(self.s,{'user_id':self.user_id()},True)['rows'];self.assertEqual(len(logs),2)
-  self.assertEqual(logs[0]['before_balance'],100000);self.assertEqual(logs[0]['after_balance'],90000)
-  self.assertEqual(logs[0]['principal_after'],90000);self.assertEqual(logs[0]['actor'],99)
+  with self.assertRaises(ValueError):self.fund('1000000','excess-subtract-test','subtract')
+  logs=finance.listing(self.s,{'user_id':self.user_id()},True)['rows'];self.assertEqual(len(logs),3)
+  self.assertEqual(logs[0]['before_balance'],200000);self.assertEqual(logs[0]['after_balance'],190000)
+  self.assertEqual(logs[0]['principal_after'],190000);self.assertEqual(logs[0]['actor'],99)
 
  def test_expired_draw_not_sent_and_no_orders_recorded(self):
   self.permit('size');self.order();self.r.capture()
@@ -84,8 +89,11 @@ class MemberOrderTests(unittest.TestCase):
 
  def test_expected_draw_deadline_prevents_late_send_before_result_arrives(self):
   self.permit('size');self.order();self.r.capture()
+  self.ready()
   with self.s.db.tx() as c:c.execute("INSERT OR REPLACE INTO runtime_state VALUES('draw_timer',?,?)",(json.dumps({'next_draw_id':999,'next_draw_at':(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()}),utcnow()))
-  with self.fake_send([202]):self.assertTrue(self.r.deliver_one());self.assertEqual(self.received,[])
+  now=int(time.time())
+  with patch('pc28.robot_signals.draw_deadline',return_value={'draw_at':now+60,'expires_at':now-1}),patch('pc28.robot_signals.time.time',return_value=now):
+   with self.fake_send([202],advance=False):self.assertTrue(self.r.deliver_one());self.assertEqual(self.received,[])
   self.assertEqual(self.s.db.query('SELECT status FROM robot_outbox')[0]['status'],'expired')
 
  def test_migration_seeds_existing_push_members_once_new_members_zero(self):

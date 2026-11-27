@@ -7,7 +7,13 @@ from pc28.trend_strategy import settings,initialize,live_tick,signal,progress,ba
 BIG=list(range(1,21));ZERO=[1,2,11,14,17,24,26,30,32,33,36,47,48,50,59,61,65,67,68,80]
 class DualTrendTests(unittest.TestCase):
  def setUp(self):
-  self.tmp=tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent/'data');self.db=DB(Path(self.tmp.name)/'test.sqlite3');self.c=copy.deepcopy(DEFAULT);self.c['collector']['maintenance_guard_enabled']=False;self.c['trend_simulation']={'enabled_axes':['parity','size'],'initial_balance_per_strategy':100000};self.c['simulation']['max_stake']=2000;self.c['trend_simulation']['strategies']={a:{**settings(self.c,a),'win_limit':0} for a in ('parity','size')};self.now=datetime.now(timezone.utc).replace(microsecond=0);initialize(self.db,self.c)
+  self.tmp=tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent/'data');self.db=DB(Path(self.tmp.name)/'test.sqlite3');self.c=copy.deepcopy(DEFAULT);self.c['collector']['maintenance_guard_enabled']=False;self.c['trend_simulation']={'enabled_axes':['parity','size'],'initial_balance_per_strategy':100000};self.c['simulation']['max_stake']=2000;self.c['trend_simulation']['strategies']={a:{**settings(self.c,a),'base_cents':50000,'loss_increment_cents':10000,'win_limit':0} for a in ('parity','size')};self.now=datetime.now(timezone.utc).replace(microsecond=0);initialize(self.db,self.c)
+  from pc28.member_orders import SCHEMA as MEMBER_ORDER_SCHEMA
+  from pc28.strategy_signals import SCHEMA as STRATEGY_SIGNAL_SCHEMA
+  with self.db.tx() as c:
+   for schema in (MEMBER_ORDER_SCHEMA,STRATEGY_SIGNAL_SCHEMA):
+    for statement in schema.split(';'):
+     if statement.strip():c.execute(statement)
  def tearDown(self):self.tmp.cleanup()
  def add(self,id,nums=BIG,seconds=0):self.db.import_records([{'id':id,'time':(self.now+timedelta(seconds=seconds)).isoformat(),'numbers':nums}],'test')
  def seed(self):

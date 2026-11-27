@@ -1,12 +1,12 @@
 import unittest
 from datetime import datetime,timedelta,timezone
 from zoneinfo import ZoneInfo
-from test_robot_signals import RobotTests
+import test_robot_signals as robot_fixture
 from pc28.notifications import daily_reports,schedule_daily,Notifications
 
 class DailyNoticeTests(unittest.TestCase):
-    setUp=RobotTests.setUp
-    tearDown=RobotTests.tearDown
+    setUp=robot_fixture.RobotTests.setUp
+    tearDown=robot_fixture.RobotTests.tearDown
 
     def subscriptions(self,c):
         c.execute("""INSERT INTO notice_subscriptions(id,name,chat_id,events,enabled,mode)
