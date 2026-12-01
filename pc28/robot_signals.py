@@ -187,7 +187,7 @@ class RobotSignals(Accounts,Platforms):
   with self.service.lock,self.db.tx() as c:
    if not c.execute("SELECT 1 FROM web_users WHERE id=? AND role='member'",(body['user_id'],)).fetchone():raise ValueError('会员不存在')
    if key and not c.execute('SELECT 1 FROM robot_bindings WHERE id=? AND deleted=0',(key,)).fetchone():raise ValueError('会员推送绑定不存在')
-   if c.execute('SELECT 1 FROM robot_bindings WHERE deleted=0 AND platform_id=? AND (user_id=? OR (account_id=? AND bot_key=?)) AND id!=?',(platform,body['user_id'],body['account_id'],body['bot_key'],key or 0)).fetchone():raise ValueError('该会员或账号与机器人组合已绑定，不能重复配置')
+   if c.execute('SELECT 1 FROM robot_bindings WHERE deleted=0 AND platform_id=? AND account_id=? AND bot_key=? AND id!=?',(platform,body['account_id'],body['bot_key'],key or 0)).fetchone():raise ValueError('该平台接收账号与机器人组合已绑定，不能重复配置')
    values=(body['user_id'],body['account_id'],body['bot_key'],body['signal_type'],int(body['enabled']),json.dumps(sorted(set(ids))),json.dumps(self.maximums(c)),now)
    if key:c.execute('UPDATE robot_bindings SET platform_id=?,user_id=?,account_id=?,bot_key=?,signal_type=?,enabled=?,strategy_ids=?,starts=?,updated=?,default_cents=?,strategy_amounts=? WHERE id=?', (platform,*values,base,json.dumps(amounts),key))
    else:key=c.execute('INSERT INTO robot_bindings(platform_id,user_id,account_id,bot_key,signal_type,enabled,strategy_ids,starts,updated,default_cents,strategy_amounts,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(platform,*values,base,json.dumps(amounts),now)).lastrowid

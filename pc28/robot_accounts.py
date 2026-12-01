@@ -7,7 +7,7 @@ from .model import utcnow
 from . import robot_risk
 
 SCHEMA="""
-CREATE TABLE IF NOT EXISTS robot_accounts(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,platform_id INTEGER NOT NULL,external_account_id INTEGER NOT NULL,name TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,default_bot_id INTEGER,version INTEGER NOT NULL DEFAULT 1,deleted INTEGER NOT NULL DEFAULT 0,created TEXT NOT NULL,updated TEXT NOT NULL,UNIQUE(platform_id,external_account_id));
+CREATE TABLE IF NOT EXISTS robot_accounts(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,platform_id INTEGER NOT NULL,external_account_id INTEGER NOT NULL,name TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,default_bot_id INTEGER,version INTEGER NOT NULL DEFAULT 1,deleted INTEGER NOT NULL DEFAULT 0,created TEXT NOT NULL,updated TEXT NOT NULL,default_cents INTEGER NOT NULL DEFAULT 10000,UNIQUE(user_id,platform_id,external_account_id));
 CREATE TABLE IF NOT EXISTS robot_bots(id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL,external_bot_key INTEGER NOT NULL,name TEXT NOT NULL,signal_type TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,version INTEGER NOT NULL DEFAULT 1,deleted INTEGER NOT NULL DEFAULT 0,binding_id INTEGER UNIQUE,created TEXT NOT NULL,updated TEXT NOT NULL,UNIQUE(account_id,external_bot_key));
 CREATE TABLE IF NOT EXISTS robot_subscriptions(id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL,strategy_id TEXT NOT NULL,bot_id INTEGER NOT NULL,amount_mode TEXT NOT NULL,fixed_cents INTEGER NOT NULL DEFAULT 10000,ratio_units INTEGER NOT NULL DEFAULT 10000,enabled INTEGER NOT NULL DEFAULT 1,version INTEGER NOT NULL DEFAULT 1,starts TEXT NOT NULL,legacy_fraction INTEGER NOT NULL DEFAULT 0,UNIQUE(account_id,bot_id,strategy_id));
 CREATE TABLE IF NOT EXISTS robot_binding_map(binding_id INTEGER PRIMARY KEY,account_id INTEGER NOT NULL,bot_id INTEGER NOT NULL);
@@ -30,6 +30,20 @@ def label(value):
 def conflict():raise AuthError('配置已被其他管理员修改，请刷新后重试',409,'version_conflict')
 
 class Accounts:
+ def _migrate_account_identity(self,c):
+  """Move account uniqueness from platform/account to member/platform/account."""
+  row=c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='robot_accounts'").fetchone()
+  schema=''.join((row[0] or '').lower().split()) if row else ''
+  if 'unique(user_id,platform_id,external_account_id)' in schema:return
+  create=next(sql for sql in SCHEMA.split(';') if 'CREATE TABLE IF NOT EXISTS robot_accounts(' in sql)
+  create=create.replace('CREATE TABLE IF NOT EXISTS robot_accounts(','CREATE TABLE robot_accounts_v2(',1)
+  c.execute(create)
+  columns=[r['name'] for r in c.execute('PRAGMA table_info(robot_accounts)')]
+  names=','.join('"'+name.replace('"','""')+'"' for name in columns)
+  c.execute(f'INSERT INTO robot_accounts_v2({names}) SELECT {names} FROM robot_accounts')
+  c.execute('DROP TABLE robot_accounts')
+  c.execute('ALTER TABLE robot_accounts_v2 RENAME TO robot_accounts')
+
  def init_accounts(self):
   with self.service.lock,self.db.tx() as c:
    for sql in (SCHEMA+robot_risk.SCHEMA).split(';'):
@@ -52,6 +66,7 @@ class Accounts:
    from .money_plans import initialize as initialize_money
    initialize_money(c)
    if 'default_cents' not in {r['name'] for r in c.execute('PRAGMA table_info(robot_accounts)')}:c.execute('ALTER TABLE robot_accounts ADD COLUMN default_cents INTEGER NOT NULL DEFAULT 10000')
+   self._migrate_account_identity(c)
    if 'catalog_id' not in {r['name'] for r in c.execute('PRAGMA table_info(robot_bots)')}:
     c.execute('ALTER TABLE robot_bots ADD COLUMN catalog_id INTEGER REFERENCES robot_catalog(id)')
    c.execute('CREATE UNIQUE INDEX IF NOT EXISTS robot_account_catalog ON robot_bots(account_id,catalog_id) WHERE catalog_id IS NOT NULL AND deleted=0')
@@ -78,13 +93,14 @@ class Accounts:
    c.execute('UPDATE robot_accounts SET version=version+1,updated=? WHERE id=?',(now,aid))
    if c.execute('SELECT COUNT(*) FROM robot_bots WHERE account_id=? AND deleted=0',(aid,)).fetchone()[0]==1:c.execute('UPDATE robot_accounts SET enabled=? WHERE id=?',(b['enabled'],aid))
   else:
-   a=c.execute('SELECT * FROM robot_accounts WHERE platform_id=? AND external_account_id=?',(b['platform_id'],b['account_id'])).fetchone()
-   if a and a['user_id']!=b['user_id']:
-    if not migration:raise ValueError('该平台账号已经归属其他会员')
-    c.execute('UPDATE robot_accounts SET enabled=0 WHERE id=?',(a['id'],));c.execute('UPDATE robot_bindings SET enabled=0 WHERE platform_id=? AND account_id=?',(b['platform_id'],b['account_id']));c.execute('INSERT OR IGNORE INTO robot_account_conflicts(platform_id,external_account_id,binding_id,reason,created) VALUES(?,?,?,?,?)',(b['platform_id'],b['account_id'],b['id'],'同平台账号归属冲突，目标已停用，请核对',now));return
+   target=c.execute('SELECT id FROM robot_bindings WHERE deleted=0 AND platform_id=? AND account_id=? AND bot_key=? AND id!=?',(b['platform_id'],b['account_id'],b['bot_key'],b['id'])).fetchone()
+   if target:
+    if not migration:raise ValueError('该平台接收账号与机器人组合已归属其他会员')
+    c.execute('UPDATE robot_bindings SET enabled=0 WHERE id=?',(b['id'],));c.execute('INSERT OR IGNORE INTO robot_account_conflicts(platform_id,external_account_id,binding_id,reason,created) VALUES(?,?,?,?,?)',(b['platform_id'],b['account_id'],b['id'],'同平台接收账号与机器人组合归属冲突，目标已停用，请核对',now));return
+   a=c.execute('SELECT * FROM robot_accounts WHERE user_id=? AND platform_id=? AND external_account_id=?',(b['user_id'],b['platform_id'],b['account_id'])).fetchone()
    aid=a['id'] if a else c.execute('INSERT INTO robot_accounts(user_id,platform_id,external_account_id,name,enabled,created,updated) VALUES(?,?,?,?,?,?,?)',(b['user_id'],b['platform_id'],b['account_id'],'账号 '+str(b['account_id']),b['enabled'],now,now)).lastrowid
    bid=c.execute('INSERT INTO robot_bots(account_id,external_bot_key,name,signal_type,enabled,binding_id,created,updated) VALUES(?,?,?,?,?,?,?,?)',(aid,b['bot_key'],'机器人 '+str(b['bot_key']),b['signal_type'],b['enabled'],b['id'],now,now)).lastrowid
-   c.execute('INSERT INTO robot_binding_map VALUES(?,?,?)',(b['id'],aid,bid));c.execute('UPDATE robot_accounts SET default_bot_id=COALESCE(default_bot_id,?) WHERE id=?',(bid,aid))
+   c.execute('INSERT INTO robot_binding_map VALUES(?,?,?)',(b['id'],aid,bid));c.execute('UPDATE robot_accounts SET default_bot_id=COALESCE(default_bot_id,?) WHERE id=?',(bid,aid));c.execute('DELETE FROM robot_account_conflicts WHERE binding_id=?',(b['id'],))
   amounts=json.loads(b['strategy_amounts']);selected=json.loads(b['strategy_ids']);starts=json.loads(b['starts'])
   if migration:starts={k:max(starts.get(k,0),v) for k,v in self.maximums(c).items()}
   for old in c.execute('SELECT strategy_id FROM robot_subscriptions WHERE account_id=? AND bot_id=?',(aid,bid)).fetchall():
@@ -139,6 +155,10 @@ class Accounts:
   if duplicate:
    # Reuse the delivery target so historical draw deduplication still applies.
    key=duplicate['id']
+  account=c.execute('SELECT platform_id,external_account_id FROM robot_accounts WHERE id=?',(aid,)).fetchone()
+  binding_id=old['binding_id'] if old else 0
+  target=c.execute('SELECT id FROM robot_bindings WHERE deleted=0 AND platform_id=? AND account_id=? AND bot_key=? AND id!=?',(account['platform_id'],account['external_account_id'],external,binding_id or 0)).fetchone()
+  if target:raise ValueError('该平台接收账号与机器人组合已归属其他会员')
   catalog_id=value.get('catalog_id')
   previous=c.execute('SELECT catalog_id FROM robot_bots WHERE id=?',(key,)).fetchone() if key else None
   if catalog_id is None and previous:catalog_id=previous['catalog_id']
@@ -271,7 +291,7 @@ class Accounts:
     uid=integer(body.get('user_id'),'会员ID');platform=integer(body.get('platform_id'),'平台ID');external=integer(body.get('external_account_id'),'外部账号ID')
     if not c.execute("SELECT 1 FROM web_users WHERE id=? AND role='member'",(uid,)).fetchone():raise ValueError('会员不存在')
     if not c.execute('SELECT 1 FROM robot_platforms WHERE id=?',(platform,)).fetchone():raise ValueError('平台不存在')
-    if c.execute('SELECT 1 FROM robot_accounts WHERE platform_id=? AND external_account_id=?',(platform,external)).fetchone():raise ValueError('该平台外部账号已存在，请勿重复归属')
+    if c.execute('SELECT 1 FROM robot_accounts WHERE user_id=? AND platform_id=? AND external_account_id=?',(uid,platform,external)).fetchone():raise ValueError('该会员的平台接收账号已存在，请在现有账号中添加机器人')
     default_cents=integer(body.get('default_cents',10000),'账号默认金额分',100,2000000)
     if default_cents%100:raise ValueError('账号默认金额须为整数U')
     key=c.execute('INSERT INTO robot_accounts(user_id,platform_id,external_account_id,name,enabled,created,updated,default_cents) VALUES(?,?,?,?,?,?,?,?)',(uid,platform,external,name,enabled,now,now,default_cents)).lastrowid
