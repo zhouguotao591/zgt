@@ -28,6 +28,57 @@ function toast(message) {
   let page=1, pages=1, orderSequence=0, detailSequence=0, sessionSequence=0, botOptions=[], accountOptions=[];
   let view=['home','orders','me'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
   let retry=()=>verify(true);
+  let profitInterval='1h', profitSequence=0;
+
+  async function loadProfit() {
+    const sequence=++profitSequence;
+    el('mc-profit-status').textContent='正在读取盈利 K 线…';
+    el('mc-profit-chart').replaceChildren();
+    el('mc-profit-detail').textContent='';
+    for(const b of document.querySelectorAll('[data-profit-interval]'))b.setAttribute('aria-pressed',String(b.dataset.profitInterval===profitInterval));
+    try {
+      const d=await api('/api/profit-candles?interval='+profitInterval);
+      if(sequence!==profitSequence)return;
+      el('mc-profit-status').textContent=d.has_data?'统计截至 '+time(d.as_of):'暂无已结算盈利数据，结算后将自动生成 K 线。';
+      if(!d.has_data)return;
+      const rows=d.candles, width=1080, height=320, left=95, right=20, top=20, bottom=44;
+      let low=Math.min(...rows.map(r=>r.low)), high=Math.max(...rows.map(r=>r.high));
+      const pad=Math.max((high-low)*.1,100);low-=pad;high+=pad;
+      const y=v=>top+(high-v)/(high-low)*(height-top-bottom);
+      const step=(width-left-right)/rows.length;
+      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
+      svg.setAttribute('role','group');svg.setAttribute('aria-label','累计净收益K线图，可聚焦每根K线查看详情');
+      function shape(tag,attrs,text) {
+        const n=document.createElementNS(svg.namespaceURI,tag);
+        for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
+        if(text!=null)n.textContent=text;
+        svg.append(n);return n;
+      }
+      for(let i=0;i<=4;i++) {
+        const value=low+(high-low)*i/4, py=y(value);
+        shape('line',{x1:left,x2:width-right,y1:py,y2:py,stroke:'#e2eaf2'});
+        shape('text',{x:left-8,y:py+4,'text-anchor':'end',fill:'#526881','font-size':12},(value/100).toLocaleString('zh-CN',{maximumFractionDigits:2}));
+      }
+      rows.forEach((r,i)=>{
+        const x=left+(i+.5)*step, color=r.close>r.open?'#cf3948':r.close<r.open?'#168466':'#73859a';
+        shape('line',{x1:x,x2:x,y1:y(r.high),y2:y(r.low),stroke:color,'stroke-width':1.5});
+        const body=shape('rect',{x:x-step*.32,y:Math.min(y(r.open),y(r.close)),width:step*.64,height:Math.max(1.5,Math.abs(y(r.open)-y(r.close))),fill:color});
+        const detail=time(r.time)+' 起 · '+(r.complete?'已结束':'进行中')+' · 开 '+amount(r.open)+' / 高 '+amount(r.high)+' / 低 '+amount(r.low)+' / 收 '+amount(r.close)+' · 本周期净收益 '+amount(r.net)+' · '+r.draws+' 个开奖时点';
+        body.setAttribute('tabindex','0');body.setAttribute('role','img');body.setAttribute('aria-label',detail);
+        const title=document.createElementNS(svg.namespaceURI,'title');title.textContent=detail;body.append(title);
+        for(const event of ['mouseenter','focus','click'])body.addEventListener(event,()=>{el('mc-profit-detail').textContent=detail;});
+        if(i%24===0||i===rows.length-1)shape('text',{x,y:height-15,'text-anchor':'middle',fill:'#526881','font-size':11},time(r.time).slice(5,profitInterval==='1d'?10:16));
+      });
+      el('mc-profit-chart').replaceChildren(svg);
+      const last=rows[rows.length-1];
+      el('mc-profit-detail').textContent='最新周期 '+time(last.time)+' · 累计净收益 '+amount(last.close)+' · 本周期 '+amount(last.net);
+    } catch(error) {
+      if(sequence!==profitSequence)return;
+      el('mc-profit-status').textContent='盈利 K 线读取失败';
+      failure(error,loadProfit);
+    }
+  }
 
   function node(tag, text, className) {
     const item=document.createElement(tag);
@@ -85,6 +136,7 @@ function toast(message) {
     if(view==='orders')await loadOrders(accounts);
   }
   async function loadDashboard() {
+    loadProfit();
     try {
       const d=await api('/api/dashboard');
       const t=d.total;
@@ -243,6 +295,7 @@ function toast(message) {
     }
   }
   if(!signedIn)return;
+  for(const button of document.querySelectorAll('[data-profit-interval]'))button.onclick=()=>{profitInterval=button.dataset.profitInterval;loadProfit();};
   el('mc-login').hidden=true;
   el('mc-retry').onclick=()=>retry();
   for(const button of document.querySelectorAll('[data-mc-view]'))button.onclick=()=>navigate(button.dataset.mcView);
@@ -264,6 +317,6 @@ function toast(message) {
   window.addEventListener('pagehide',()=>{el('mc-private').hidden=true;el('mc-user').textContent='';});
   window.addEventListener('pageshow',e=>{if(e.persisted)verify();});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)verify();});
-  setInterval(()=>{if(!document.hidden)verify();},60000);
+  setInterval(()=>{if(!document.hidden){verify();if(view==='home')loadDashboard();}},60000);
   verify(true);
 })();

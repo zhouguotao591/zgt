@@ -33,6 +33,12 @@
       </nav>
       <section id="mc-home">
         <article class="panel"><h2>资金与收益</h2><p id="mc-updated" class="muted"></p><div id="mc-total" class="mc-metrics"></div></article>
+        <article class="panel mc-profit-panel">
+          <div class="mc-profit-head"><h2>盈利 K 线</h2><div class="mc-controls" role="group" aria-label="K线周期"><button type="button" data-profit-interval="1h" aria-pressed="true">1小时</button><button type="button" data-profit-interval="4h" aria-pressed="false">4小时</button><button type="button" data-profit-interval="1d" aria-pressed="false">1日</button></div></div>
+          <p class="muted">累计净收益（U），按开奖时间及北京时间分组。红涨绿跌；显示最近120根，末根尚未结束。</p>
+          <p id="mc-profit-status" role="status"></p><div id="mc-profit-chart" class="mc-profit-chart"></div>
+          <p id="mc-profit-detail" class="mc-profit-detail" aria-live="polite"></p>
+        </article>
         <article class="panel"><h2>周期收益</h2><div id="mc-periods" class="mc-periods"></div></article>
         <article class="panel"><h2>下单账号</h2><div id="mc-accounts" class="mc-grid"></div></article>
       </section>

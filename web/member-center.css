@@ -1,4 +1,11 @@
 .mc-shell { max-width: 1240px; padding-bottom: 32px; }
+.mc-profit-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.mc-profit-head h2 { margin:0; }
+.mc-profit-head button[aria-pressed="false"] { background:#eff5fc; color:#365674; }
+.mc-profit-chart { overflow-x:auto; }
+.mc-profit-chart svg { display:block; width:100%; min-width:760px; }
+.mc-profit-chart rect:focus { outline:2px solid #1765b8; }
+.mc-profit-detail { min-height:2.5em; color:#365674; font-size:.85rem; line-height:1.7; }
 .mc-controls, .mc-pagination {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
 }
