@@ -1,4 +1,11 @@
 .mc-shell { max-width: 1240px; padding-bottom: 32px; }
+.mc-profit-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.mc-profit-head h2 { margin:0; }
+.mc-profit-head button[aria-pressed="false"] { background:#eff5fc; color:#365674; }
+.mc-profit-chart { overflow-x:auto; }
+.mc-profit-chart svg { display:block; width:100%; min-width:760px; }
+.mc-profit-chart rect:focus { outline:2px solid #1765b8; }
+.mc-profit-detail { min-height:2.5em; color:#365674; font-size:.85rem; line-height:1.7; }
 .mc-controls, .mc-pagination {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
 }
@@ -51,7 +58,7 @@
 .mc-value strong, .mc-period strong { margin-top: 5px; }
 .mc-period, .mc-order-card { text-align: left; background: #f2f7ff; color: #173453; white-space: normal; }
 .mc-account button { margin-top: 12px; }
-.mc-filters { grid-template-columns: repeat(6,minmax(0,1fr)) auto; margin-bottom: 16px; align-items: end; }
+.mc-filters { grid-template-columns: repeat(4,minmax(0,1fr)) auto; margin-bottom: 16px; align-items: end; }
 .mc-filters > label, .mc-filter-field { display: grid; gap: 6px; min-width: 0; }
 .mc-filters select, .mc-filters > label input, .mc-filters summary, .mc-filter-actions button { height: 42px; }
 .mc-filters select, .mc-filters > label input { width: 100%; min-width: 0; }

@@ -8,7 +8,7 @@ import re
 from .auth import AuthError
 
 BJ = ZoneInfo('Asia/Shanghai')
-API = {'dashboard', 'orders', 'order'}
+API = {'dashboard', 'orders', 'order', 'profit-candles'}
 ORDER_SOURCE = """member_robot_orders o
  LEFT JOIN robot_accounts a ON a.id=o.follow_account_id AND a.user_id=o.user_id
  LEFT JOIN robot_bots b ON b.id=o.bot_id
@@ -79,6 +79,44 @@ def dashboard(c, uid):
     return {'total':total,'principal':principal,'settled_funds':principal+total['net'] if principal is not None else None,
             'roi':ratio(total['net'],principal) if total['settled'] else None,'periods':periods,'accounts':accounts,
             'as_of':now.isoformat()}
+
+
+def profit_candles(c, uid, q, now=None):
+    interval = q.get('interval', '1h')
+    seconds = {'1h':3600, '4h':14400, '1d':86400}.get(interval)
+    if seconds is None:
+        raise ValueError('K线周期无效')
+    now = now or datetime.now(timezone.utc)
+    # Align all buckets to Beijing midnight, including four-hour candles.
+    bucket = lambda stamp: (int(stamp) + 28800) // seconds * seconds - 28800
+    end = bucket(now.timestamp())
+    start = end - 119 * seconds
+    rows = c.execute("""SELECT draw_time, SUM(settled_pnl) net
+        FROM member_robot_orders WHERE user_id=? AND settled_stake>0
+        AND julianday(draw_time)<=julianday(?)
+        GROUP BY julianday(draw_time) ORDER BY julianday(draw_time)""",
+        (uid, now.isoformat())).fetchall()
+    changes = {}
+    opening = 0
+    for row in rows:
+        stamp = datetime.fromisoformat(row['draw_time']).timestamp()
+        if stamp < start:
+            opening += row['net']
+        else:
+            changes.setdefault(bucket(stamp), []).append(row['net'])
+    candles = []
+    balance = opening
+    for stamp in range(start, end + 1, seconds):
+        o = high = low = balance
+        for net in changes.get(stamp, []):
+            balance += net
+            high, low = max(high, balance), min(low, balance)
+        candles.append({'time':datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                        'open':o, 'high':high, 'low':low, 'close':balance,
+                        'net':balance-o, 'draws':len(changes.get(stamp, [])),
+                        'complete':stamp != end})
+    return {'interval':interval, 'candles':candles, 'as_of':now.isoformat(),
+            'has_data':bool(rows)}
 
 
 def orders(c, uid, q):
@@ -158,4 +196,6 @@ def read(db, user, resource, q):
         c.execute('BEGIN')
         if resource=='dashboard':
             return dashboard(c,user['id'])
+        if resource=='profit-candles':
+            return profit_candles(c,user['id'],q)
         return (orders if resource=='orders' else order)(c,user['id'],q)
