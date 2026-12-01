@@ -58,13 +58,13 @@ class MemberOrderTests(unittest.TestCase):
   account=self.s.db.query('SELECT * FROM member_accounts WHERE user_id=?',(self.user_id(),))[0];self.assertEqual(account['balance'],200000)
   self.assertEqual(len(self.s.db.query("SELECT * FROM member_cash_ledger WHERE kind='settle'")),2)
   listing=finance.listing(self.s,{'username':'fixture','draw':999,'direction':'大','page_size':10});self.assertEqual(listing['total'],1)
-  self.assertEqual(listing['rows'][0]['before_balance'],200000);self.assertEqual(listing['rows'][0]['after_stake_balance'],199000)
+  self.assertEqual(listing['rows'][0]['before_balance'],200000);self.assertEqual(listing['rows'][0]['after_stake_balance'],198000)
   detail=listing['rows'][0]
   self.assertEqual(detail['target_draw'],999)
   self.assertEqual(detail['draw_a']+detail['draw_b']+detail['draw_c'],detail['total'])
   self.assertEqual(detail['before_settle_balance']+detail['settlement_credit'],detail['after_settle_balance'])
   self.assertEqual(detail['settlement_credit']-detail['stake'],detail['pnl'])
-  stats=next(r for r in finance.users(self.s,{})['rows'] if r['id']==self.user_id());self.assertEqual((stats['profit'],stats['follow_count'],stats['roi']),(0,2,0))
+  stats=next(r for r in finance.users(self.s,{})['rows'] if r['id']==self.user_id());self.assertEqual((stats['profit'],stats['follow_count'],stats['roi']),(0,1,0))
   with self.s.db.tx() as c:
    row=c.execute('SELECT * FROM robot_outbox LIMIT 1').fetchone();finance.import_signal(c,self.s,row,orders[0]['batch_id'],orders[0]['placed_at'],orders[0]['accepted_at'])
   self.assertEqual(len(self.s.db.query('SELECT * FROM member_orders')),2)

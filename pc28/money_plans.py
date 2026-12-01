@@ -81,7 +81,7 @@ def available(c,key):
 def advance(state,s,order):
  """Apply the plan's cumulative-count or net-amount reset rule after settlement."""
  if order['outcome'] not in ('win','loss'):return state
- win=order['outcome']=='win';stake=order['stake'];mode=s['mode'];state=dict(state)
+ win=order['outcome']=='win';stake=order.get('original_stake') or order['stake'];mode=s['mode'];state=dict(state)
  if mode=='fixed':next_stake=s['base_cents']
  elif mode in ('additive','multiply'):
   next_stake=s['base_cents'] if win else stake+s['loss_increment_cents'] if mode=='additive' else rounded_ratio(stake,s['multiplier_hundredths'])
@@ -112,6 +112,34 @@ class AwaitingSettlement(ValueError):
  pass
 
 
+def _progression_order(c,order):
+ """Return the original strategy result while leaving member accounting untouched."""
+ order=dict(order)
+ original=order.get('original_stake')
+ if original is None:
+  batch=c.execute('SELECT b.request FROM robot_batches b JOIN robot_batch_items i ON i.batch_id=b.id WHERE i.outbox_id=?',(order['outbox_id'],)).fetchone()
+  if batch:
+   netting=json.loads(batch['request']).get('netting')
+   item=next((item for item in netting.get('orders',[]) if item.get('outbox_id')==order['outbox_id']),None) if netting else None
+   if item:original=item.get('original_cents')
+ if original is not None:
+  order['original_stake']=original;order['stake']=original
+ if order.get('outcome')!='offset':return order
+ draw=c.execute("""SELECT d.* FROM draws d WHERE d.id=? AND d.verification IN ('full_keno','crosschecked_abc')
+  AND julianday(d.draw_utc)<=julianday(?)
+  AND NOT EXISTS(SELECT 1 FROM conflicts x WHERE x.draw_id=d.id AND x.resolved=0)""",
+  (order['target_draw'],utcnow())).fetchone()
+ if not draw:return None
+ from .model import direction_hits,settlement
+ original=order.get('original_stake') or order['stake']
+ if original<=0:return None
+ odds=json.loads(order['odds_json']) if order.get('odds_json') else {}
+ hit=direction_hits(order['direction'],draw['size'],draw['parity'],draw)
+ paid=settlement(original,order['direction'],draw['total'],hit,odds)
+ order.update(stake=original,outcome=paid['outcome'])
+ return order
+
+
 def quote(c,subscription,target_draw=None,previous_type=None):
  plan=available(c,subscription['money_plan_id']);sid=subscription['id']
  if previous_type is not None:
@@ -140,7 +168,9 @@ def quote(c,subscription,target_draw=None,previous_type=None):
   last=raw['last_order'];state=json.loads(raw['state'])
   query_args=(sid,last,previous_type) if previous_type is not None else (sid,last)
   for order in c.execute("SELECT o.* FROM member_orders o JOIN robot_outbox b ON b.id=o.outbox_id WHERE b.subscription_id=? AND o.id>? AND o.status IN ('settled','void')"+scope+' ORDER BY o.id',query_args).fetchall():
-   state=advance(state,s,order);last=order['id']
+   progressed=_progression_order(c,order)
+   if progressed is None:break
+   state=advance(state,s,progressed);last=order['id']
  if previous_type is not None:
   c.execute('INSERT INTO money_plan_type_states VALUES(?,?,?,?,?,?) ON CONFLICT(subscription_id,previous_type) DO UPDATE SET plan_id=excluded.plan_id,version=excluded.version,last_order=excluded.last_order,state=excluded.state',(sid,previous_type,plan['id'],plan['version'],last,json.dumps(state)))
  else:

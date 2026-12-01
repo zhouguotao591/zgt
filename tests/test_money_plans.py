@@ -62,6 +62,35 @@ class MoneyPlanTests(unittest.TestCase):
   plan=mp.listing(self.s)['rows'][0];mp.save(self.s,{'id':pid,'version':plan['version'],'name':'修订','enabled':True,'settings':{**plan['settings'],'base_cents':5000}},None,'')
   with self.s.db.tx() as c:self.assertEqual(mp.quote(c,sub)[0],5000)
   frozen=json.loads(self.s.db.query('SELECT money_plan_snapshot FROM robot_outbox')[0]['money_plan_snapshot']);self.assertEqual(frozen['version'],1)
+ def test_partial_netting_advances_with_original_strategy_stake(self):
+  from pc28.member_orders import entry
+  aid=self.create();pid=self.plan(mode='additive',base_cents=3000,loss_increment_cents=1000);sub=self.subscribe(aid,pid)
+  self.signal();self.r.capture();out=self.s.db.query('SELECT * FROM robot_outbox')[0]
+  uid=self.r.account_detail(aid)['user_id']
+  with self.s.db.tx() as c:
+   c.execute("UPDATE robot_outbox SET status='sent' WHERE id=?",(out['id'],))
+   oid=c.execute("INSERT INTO member_orders(user_id,outbox_id,target_draw,direction,stake,original_stake,placed_at,accepted_at,odds_json,status,pnl,outcome) VALUES(?,?,999,'大',1000,3000,'t','t','{}','settled',-1000,'loss')",(uid,out['id'])).lastrowid
+   entry(c,uid,'stake',-1000,order_id=oid)
+   self.assertEqual(mp.quote(c,sub,target_draw=1000)[0],4000)
+   row=c.execute('SELECT stake,original_stake FROM member_orders WHERE id=?',(oid,)).fetchone()
+   self.assertEqual(tuple(row),(1000,3000))
+ def test_full_offset_waits_for_verified_draw_then_advances_original(self):
+  aid=self.create();pid=self.plan(mode='additive',base_cents=3000,loss_increment_cents=1000);sub=self.subscribe(aid,pid)
+  self.signal();self.r.capture();out=self.s.db.query('SELECT * FROM robot_outbox')[0]
+  uid=self.r.account_detail(aid)['user_id']
+  with self.s.db.tx() as c:
+   c.execute("UPDATE robot_outbox SET status='sent' WHERE id=?",(out['id'],))
+   oid=c.execute("INSERT INTO member_orders(user_id,outbox_id,target_draw,direction,stake,original_stake,placed_at,accepted_at,odds_json,status,pnl,outcome) VALUES(?,?,999,'大',0,3000,'t','t',?,'void',0,'offset')",(uid,out['id'],json.dumps(self.s.cfg['odds']))).lastrowid
+   self.assertEqual(mp.quote(c,sub,target_draw=1000)[0],3000)
+   state=c.execute('SELECT last_order FROM money_plan_states WHERE subscription_id=?',(sub['id'],)).fetchone()
+   self.assertEqual(state['last_order'],0)
+  past=(datetime.now(timezone.utc)-timedelta(seconds=10)).isoformat()
+  self.s.db.import_records([{'id':999,'time':past,'numbers':[21,3,2,78,45,46,31,58,71,9,24,20,4,52,40,13,30,1,28,64]}],'test',received=past)
+  with self.s.db.tx() as c:
+   self.assertEqual(mp.quote(c,sub,target_draw=1000)[0],4000)
+   self.assertEqual(mp.quote(c,sub,target_draw=1000)[0],4000)
+   row=c.execute('SELECT stake,original_stake,outcome FROM member_orders WHERE id=?',(oid,)).fetchone()
+   self.assertEqual(tuple(row),(0,3000,'offset'))
  def test_band_plan_roundtrip_subscription_quote_and_snapshot(self):
   aid=self.create();pid=self.plan(mode='adjust',base_cents=400,loss_increment_cents=100,win_decrement_cents=100,low_enter_cents=500,low_exit_cents=1000,low_loss_increment_cents=200,low_win_decrement_cents=100)
   sub=self.subscribe(aid,pid);self.signal();self.r.capture();out=self.s.db.query('SELECT * FROM robot_outbox')[0]
