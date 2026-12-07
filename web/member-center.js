@@ -205,21 +205,17 @@ function toast(message) {
     const target=el('mc-order-list');
     if(!rows.length){target.replaceChildren(node('p','没有符合条件的订单'));return;}
     const table=node('table'), head=table.createTHead().insertRow(), body=table.createTBody(), cards=node('div',null,'mc-order-cards');
-    for(const label of ['期号','开奖号码','金额','净收益','账号账变（前 → 后）','开奖时间（北京时间）'])head.append(node('th',label));
+    for(const label of ['期号','开奖号码','金额','净收益','开奖时间（北京时间）'])head.append(node('th',label));
     for(const r of rows) {
       const pending=['pending','awaiting_result'].includes(r.status);
       const numbers=pending?'待开奖':r.a!=null&&r.b!=null&&r.c!=null?`${r.a} + ${r.b} + ${r.c} = ${r.total}`:r.total!=null?String(r.total):'—';
       const pnl=pending?'待结算':amount(r.pnl);
-      const stakeChange=r.before_balance!=null&&r.after_stake_balance!=null?'下单：'+amount(r.before_balance)+' → '+amount(r.after_stake_balance):'下单：暂无账变记录';
-      const settleChange=r.before_settle_balance!=null&&r.after_settle_balance!=null?'结算：'+amount(r.before_settle_balance)+' → '+amount(r.after_settle_balance):pending?'结算：待结算':'结算：暂无账变记录';
       const row=body.insertRow();
       for(const value of [r.target_draw,numbers,amount(r.stake),pnl])row.append(node('td',value));
-      const changes=row.insertCell();
-      changes.append(node('div',stakeChange),node('div',settleChange));
       row.append(node('td',time(r.draw_time)));
       const card=node('article',null,'mc-order-card');
       card.append(node('strong','第 '+r.target_draw+' 期'),node('span','开奖号码：'+numbers),
-        node('span','金额：'+amount(r.stake)+' · 净收益：'+pnl),node('span',stakeChange),node('span',settleChange),
+        node('span','金额：'+amount(r.stake)+' · 净收益：'+pnl),
         node('span','开奖时间（北京时间）：'+time(r.draw_time)));
       cards.append(card);
     }

@@ -236,10 +236,12 @@ class RobotTests(unittest.TestCase):
   self.assertEqual(self.received,[]);self.assertEqual(self.s.db.query('SELECT status FROM robot_outbox')[0]['status'],'cancelled')
  def test_binding_enable_does_not_replay_old_order(self):
   key=self.binding(self.member('member_later'),['size'],enabled=False);self.permit('size');self.order();self.r.binding_control({'id':key,'enabled':True});self.assertEqual(self.r.capture(),0);self.order(target=1000);self.assertEqual(self.r.capture(),1)
- def test_binding_duplicate_target_and_member_rejected(self):
+ def test_binding_unique_target_allows_reused_account_with_distinct_robot(self):
   a=self.member('member_first');b=self.member('member_other');self.binding(a,['size'])
   with self.assertRaises(ValueError):self.binding(b,['size'])
-  with self.assertRaises(ValueError):self.binding(a,['size'],2,4)
+  self.binding(b,['size'],1,4)
+  self.binding(a,['size'],2,4)
+  with self.assertRaises(ValueError):self.binding(b,['size'],2,4)
  def test_unbound_never_uses_simulation_amount(self):
   self.r.push_control({'id':'size','enabled':True});self.order(stake=987600);self.assertEqual(self.r.capture(),0)
  def test_late_order_does_not_send_second_message_for_same_member_draw(self):
