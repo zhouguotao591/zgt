@@ -28,7 +28,7 @@ class NettingDeliveryTests(unittest.TestCase):
 
     def deliver(self, status=202):
         deadline = {'draw_at': int(time.time())+60, 'expires_at': int(time.time())+50}
-        with patch('pc28.maintenance.live_guard', return_value=''), patch('pc28.robot_signals.draw_deadline', return_value=deadline), patch('pc28.robot_signals.urllib.request.build_opener') as build:
+        with patch('pc28.robot_signals.time.time',return_value=int(time.time())), patch('pc28.maintenance.live_guard', return_value=''), patch('pc28.robot_signals.draw_deadline', return_value=deadline), patch('pc28.robot_signals.urllib.request.build_opener') as build:
             build.return_value.open.return_value.__enter__.return_value.status = status
             if status>=400:
                 import urllib.error
@@ -107,8 +107,8 @@ class NettingDeliveryTests(unittest.TestCase):
         at=datetime.now(timezone.utc)+timedelta(seconds=210)
         self.s.db.import_records([{'id':999,'time':at.isoformat(),'numbers':list(range(1,21))}],'test')
         with self.s.db.tx() as c:
-            c.execute("UPDATE draws SET draw_utc=?,a=0,b=0,c=0,total=0,size='大',parity='单' WHERE id=999",(datetime.now(timezone.utc).isoformat(),))
-            c.execute("UPDATE member_orders SET placed_at=?",((at-timedelta(seconds=1)).isoformat(),))
+            c.execute("UPDATE draws SET draw_utc=?,a=0,b=0,c=0,total=0,size='小',parity='双' WHERE id=999",(datetime.now(timezone.utc).isoformat(),))
+            c.execute("UPDATE member_orders SET placed_at=?",((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(),))
             member_orders.settle(c,(at+timedelta(seconds=500)).isoformat())
             member_orders.settle(c,(at+timedelta(seconds=500)).isoformat())
         self.assertEqual(self.s.db.query('SELECT balance FROM member_accounts')[0]['balance'],before)

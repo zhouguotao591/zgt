@@ -21,6 +21,8 @@ class AIAnalysis:
     if sql.strip():c.execute(sql)
    c.execute('INSERT OR IGNORE INTO ai_training VALUES(1,?)',(json.dumps({'status':'idle','percent':0,'message':'等待首次训练'}),))
   self.paper=PaperSimulation(service)
+  from .sequence_research import Research
+  self.research=Research(service)
  def state(self):return json.loads(self.db.query('SELECT state FROM ai_training WHERE id=1')[0]['state'])
  def progress(self,percent,message,status='running',**extra):
   with self.db.tx() as c:c.execute('UPDATE ai_training SET state=? WHERE id=1',(json.dumps({'status':status,'percent':percent,'message':message,'updated':utcnow(),**extra},ensure_ascii=False),))

@@ -4,6 +4,11 @@
 .mc-profit-head button[aria-pressed="false"] { background:#eff5fc; color:#365674; }
 .mc-profit-chart { overflow-x:auto; }
 .mc-profit-chart svg { display:block; width:100%; min-width:760px; }
+#mc-rsi-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:12px 0; }
+#mc-rsi-controls label { display:inline-flex; align-items:center; gap:5px; }
+#mc-rsi-controls input[type=checkbox] { width:auto; }
+#mc-rsi-controls input[type=number] { width:76px; }
+#mc-rsi-controls p { flex-basis:100%; margin:0; color:#61758c; font-size:12px; }
 .mc-profit-chart rect:focus { outline:2px solid #1765b8; }
 .mc-profit-detail { min-height:2.5em; color:#365674; font-size:.85rem; line-height:1.7; }
 .mc-controls, .mc-pagination {

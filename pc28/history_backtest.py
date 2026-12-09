@@ -29,7 +29,7 @@ def selection(service,key):
  rows=service.db.query('SELECT id,name,settings FROM custom_strategies WHERE id=?',(key,))
  if not rows:raise ValueError('策略不存在')
  row=rows[0];settings=json.loads(row['settings']);kind=settings.get('strategy_type','reversal')
- if kind not in ('reversal','majority','hourly','previous','single','algorithm','algorithm_rank','combo_reverse'):raise ValueError('该策略类型无法识别')
+ if kind not in ('reversal','majority','hourly','previous','single','algorithm','algorithm_rank','combo_reverse','pattern_alert'):raise ValueError('该策略类型无法识别')
  snapshot={'id':key,'name':row['name'],'kind':kind,'settings':settings,'odds':cfg['odds'],'selections':[],'snapshot_at':utcnow()}
  if kind in ('algorithm','algorithm_rank'):snapshot['hidden_algorithms']=sorted(service.algorithm_hall.hidden())
  return snapshot
@@ -180,6 +180,12 @@ def replay(rows,snapshot,on_progress=None):
    direction=s.direction;stake=state['stake'] if active else s.base_cents;max_bets=s.max_bets;step=state['attempt']+1 if active else 1
   elif kind=='single':
    direction=cfg['direction'];stake=state.get('next_stake',cfg['base_cents']) if adjusts_amount(cfg) else next_stake(cfg,state['losses']);step=state['losses']+1
+  elif kind=='pattern_alert':
+   if r.get('verification') not in VERIFIED:skips['目标开奖尚未核验']+=1;continue
+   from .pattern_alert import signal as pattern_signal
+   direction,pattern_match,why=pattern_signal(history,cfg,state)
+   if not direction:skips[why]+=1;continue
+   stake=cfg['base_cents'];step=state.get('attempt',0)+1;max_bets=cfg['pattern_max_bets']
   elif kind=='combo_reverse':
    from .combo_reverse import signal as combo_signal
    direction,why=combo_signal(history,cfg,state)
@@ -243,8 +249,15 @@ def replay(rows,snapshot,on_progress=None):
   orders.append({'target_draw':target,'cutoff_draw':prev['id'],'beijing_time':time.astimezone(BJ).strftime('%Y-%m-%d %H:%M:%S'),'direction':direction,'ratio':ratio,'stake':stake,'credit':paid['credit'],'status':'settled','pnl':paid['pnl'],'hit':int(hit),'outcome':paid['outcome'],'total':r['total'],'cycle':cycle,'step':step,'max_bets':max_bets,'round_end':end_round,'pause_until':state.get('pause_until',0),'equity':equity/100})
   if kind in ('algorithm','algorithm_rank'):
    orders[-1].update(algorithm_ids=evidence[0]['algorithm_ids'],algorithm_votes=evidence[0]['votes'])
+  if kind=='pattern_alert':
+   from .pattern_alert import settled as pattern_settled
+   orders[-1]['pattern']=pattern_match['name'];orders[-1]['pattern_action']=pattern_match['action']
+   pattern_settled(state,cfg,paid['outcome'],step,target)
+   orders[-1]['round_end']=not state.get('pattern_active')
   curve.append({'draw':target,'net':equity/100,'time':time.astimezone(BJ).isoformat()})
  result=summary(orders,initial);result['curve']=curve if len(curve)<=400 else [curve[i] for i in sorted({int(i*(len(curve)-1)/399) for i in range(400)})];result.update(skips=dict(skips),periods_skipped=sum(skips.values()),initial_balance=initial/100,balance=balance/100)
+ if kind=='pattern_alert':
+  result['pattern_breakdown']={name:summary([o for o in orders if o['pattern']==name],initial) for name in sorted({o['pattern'] for o in orders})}
  if on_progress:on_progress(len(rows),len(rows))
  return result,orders
 
@@ -288,6 +301,7 @@ def execute(service,prepared,on_progress=None):
  folder=service.root/'data/exports';folder.mkdir(parents=True,exist_ok=True)
  columns=['target_draw','beijing_time','direction','stake','credit','pnl','hit','outcome','total','cycle','step','max_bets','round_end','pause_until','cutoff_draw','equity']
  if snap['kind']=='algorithm':columns.extend(['algorithm_ids','algorithm_votes'])
+ if snap['kind']=='pattern_alert':columns.extend(['pattern','pattern_action'])
  if snap['kind']=='previous' and snap['settings'].get('previous_types') is not None:columns.append('previous_type')
  with (folder/(prefix+'.csv')).open('w',encoding='utf-8-sig',newline='') as f:
   w=csv.DictWriter(f,fieldnames=columns);w.writeheader()

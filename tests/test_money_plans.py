@@ -256,13 +256,15 @@ class MoneyPlanTests(unittest.TestCase):
   expected=[{'push_cents':3100,'settlement_retry':1}] if remaining>60 else []
   self.assertEqual(self.s.db.query("SELECT push_cents,settlement_retry FROM robot_outbox WHERE target_draw=999 AND strategy_id='size'"),expected)
   if remaining>60:
-   with patch('pc28.robot_signals.time.time',return_value=now.timestamp()),patch('pc28.robot_signals.secrets.randbelow') as random_delay,patch('pc28.robot_signals.urllib.request.build_opener') as opener:
+   # Advance past the capture retry's next_attempt boundary.
+   send_time=now+timedelta(seconds=2)
+   with patch('pc28.robot_signals.time.time',return_value=send_time.timestamp()),patch('pc28.robot_signals.secrets.randbelow') as random_delay,patch('pc28.robot_signals.urllib.request.build_opener') as opener:
     opener.return_value.open.return_value.__enter__.return_value.status=202
     self.assertTrue(restarted.deliver_one())
     random_delay.assert_not_called()
    self.assertEqual(len(self.s.db.query('SELECT * FROM robot_batch_items')),2)
    scheduled=self.s.db.query('SELECT scheduled_at FROM robot_outbox WHERE target_draw=999')[0]['scheduled_at']
-   self.assertEqual(datetime.fromisoformat(scheduled),now)
+   self.assertEqual(datetime.fromisoformat(scheduled),send_time)
 
  def test_retry_after_settlement_with_more_than_one_minute(self):
   self.check_settlement_retry(61)

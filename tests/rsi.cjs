@@ -1,0 +1,20 @@
+const assert=require('assert'),vm=require('vm'),fs=require('fs');
+const context={window:{}};vm.createContext(context);vm.runInContext(fs.readFileSync('web/rsi.js','utf8'),context);
+const calc=(closes,n=14)=>context.window.pc28RSI(closes.map(close=>({close})),n);
+const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8,`${a} != ${b}`);
+const closes=[44.34,44.09,44.15,43.61,44.33,44.83,45.10,45.42,45.84,46.08,45.89,46.03,45.61,46.28,46.28,46.00,46.03,46.41,46.22,45.64,46.21];
+const result=calc(closes);
+assert.ok(result.slice(0,14).every(v=>v===null));near(result[14],70.46413502109705);near(result[15],66.24961855355505);near(result[20],62.880718309962404);
+assert.strictEqual(calc(Array(15).fill(0))[14],50);
+assert.strictEqual(calc(Array.from({length:15},(_,i)=>i))[14],100);
+assert.strictEqual(calc(Array.from({length:15},(_,i)=>-i))[14],0);
+assert.ok(calc([1,2,3]).every(v=>v===null));
+for(const n of [0,1,201,2.5,NaN])assert.throws(()=>calc(closes,n));
+const shifted=calc(closes.map(v=>v+1000)),scaled=calc(closes.map(v=>v*100));
+result.forEach((v,i)=>{if(v!=null){near(v,shifted[i]);near(v,scaled[i]);}});
+// Future closes and changing the visible window never change past RSI.
+const extended=calc([...closes,0,100,0]);result.forEach((v,i)=>assert.strictEqual(v,extended[i]));
+const broken=calc([1,2,3,NaN,4,5,6,7],2);assert.strictEqual(broken[3],null);assert.strictEqual(broken[5],null);assert.strictEqual(broken[6],100);
+assert.ok(calc([null,1,2,3],2).slice(0,3).every(v=>v===null));
+const plot=context.window.pc28RSIPlot(result,i=>i*10,0,300);assert.ok(!plot.includes('NaN'));assert.ok(plot.includes('polyline'));assert.ok(plot.includes('>30<')&&plot.includes('>50<')&&plot.includes('>70<'));
+console.log('PASS Wilder reference values, warmup, flat/rising/falling, invalid periods, missing closes, scale invariance and no future leakage');

@@ -1,5 +1,6 @@
 'use strict';
 const incomeOverlays={trend:true,levels:true,boll:true};
+const incomeRSI={enabled:true,period:14};
 const pendingIncomeCharts=new Map();
 let incomeChartSequence=0;
 
@@ -76,7 +77,7 @@ const orderControls=allowOrderGrouping?`<div class="hb-k-periods" role="group" a
 const periodControls=allowPeriodGrouping?`<div class="hb-k-periods" role="group" aria-label="按开奖期数聚合">${buttons(periodNames)}</div>`:'';
 const note=byPeriod?'从所选范围首期起按开奖期号分组 · 未下单期收益持平 · 末组不足也显示':byOrder?'按结算顺序连续分组 · 末组不足指定笔数也显示':'北京时间聚合 · 无成交时段收益持平';
 const controls=Object.entries({trend:'趋势线',levels:'支撑 / 压力',boll:'BOLL（20，2）'}).map(([key,label])=>`<label style="display:inline-flex;align-items:center;gap:5px;margin-right:14px"><input type="checkbox" data-income-overlay="${key}" ${incomeOverlays[key]?'checked':''} style="width:auto">${label}</label>`).join('');
-const header=`<div class="hb-k-head"><h3>累计净收益K线（U）</h3><div class="hb-k-periods" role="group" aria-label="按时间聚合">${buttons(timeNames)}</div>${orderControls}${periodControls}</div><div role="group" aria-label="K线辅助线">${controls}</div><p class="muted">${note} · 红涨绿跌 · 横向滚动查看历史 · 按钮或Ctrl＋滚轮缩放 · 鼠标悬停查看开高低收</p><p class="muted">辅助线按收益值计算。趋势连接近60根内最近两个确认高点或低点；支撑压力随左右滚动，按当前可见区间的最近确认低高点更新，无拐点时取可见区间极值；数值显示在图表下方。BOLL使用20根收盘值及2倍总体标准差，少于20根时暂不显示。</p>`;
+const header=`<div class="hb-k-head"><h3>累计净收益K线（U）</h3><div class="hb-k-periods" role="group" aria-label="按时间聚合">${buttons(timeNames)}</div>${orderControls}${periodControls}</div><div role="group" aria-label="K线辅助线">${controls}<label style="display:inline-flex;align-items:center;gap:5px"><input type="checkbox" data-income-rsi ${incomeRSI.enabled?'checked':''} style="width:auto">显示 RSI</label> <label>RSI周期 <input type="number" min="2" max="200" step="1" value="${incomeRSI.period}" data-income-rsi-period aria-label="RSI周期" style="width:76px;display:inline-block"></label></div><p data-income-rsi-info role="status" class="muted"></p><p class="muted">${note} · 红涨绿跌 · 横向滚动查看历史 · 按钮或Ctrl＋滚轮缩放 · 鼠标悬停查看开高低收</p><p class="muted">辅助线按收益值计算。趋势连接近60根内最近两个确认高点或低点；支撑压力随左右滚动，按当前可见区间的最近确认低高点更新，无拐点时取可见区间极值；数值显示在图表下方。BOLL使用20根收盘值及2倍总体标准差，少于20根时暂不显示。RSI使用全部已加载收盘值及Wilder平滑，不随滚动重算；N周期需要N+1根有效K线。横盘初值50；反映收益动能，不是开奖预测。无下注或暂停需结合笔数判断。</p>`;
 const orderLabel=b=>b.first_order===b.last_order?'第'+b.first_order+'笔':b.first_order+'–'+b.last_order+'笔';
 const hoverTime=b=>byPeriod?`${b.first_draw}—${b.last_draw}期`:byOrder?orderLabel(b)+' · '+beijingTime(b.time)+(b.end_time!==b.time?' 至 '+beijingTime(b.end_time):''):beijingTime(b.time);
 const axisLabel=b=>byPeriod?`${b.first_draw}期`:byOrder?orderLabel(b):beijingTime(b.time).slice(0,candleInterval==='1d'?10:16);
@@ -92,6 +93,31 @@ const overlay=layer('boll',['upper','middle','lower'].map((key,i)=>linePath(indi
 pendingIncomeCharts.set(chartId,root=>{
  const scroller=root.querySelector('.hb-k-scroll');
  const svgChart=scroller.querySelector('svg');let zoom=1;
+ const rsiGroup=root.querySelector('[data-income-rsi-plot]'),cursor=root.querySelector('[data-income-cursor]'),rsiInfo=root.querySelector('[data-income-rsi-info]');
+ const rsiToggle=root.querySelector('[data-income-rsi]'),periodInput=root.querySelector('[data-income-rsi-period]');
+ let rsiValues=[],rsiPeriod=incomeRSI.period,selected=null;
+ const finished=b=>typeof b.complete==='boolean'?b.complete:byOrder?(b.last_order-b.first_order+1>=Number(candleInterval.slice(0,-1))):byPeriod?(b.last_draw-b.first_draw+1>=Number(candleInterval.slice(0,-1))):new Date(b.time).getTime()+({'1h':3600000,'4h':14400000,'1d':86400000}[candleInterval]||0)<=Date.now();
+ const value=v=>v==null?'数据不足':v.toFixed(2);
+ function describe(index){
+  const latest=bars.length-1,closed=bars.findLastIndex((b,i)=>i<latest&&finished(b));const i=index??latest;
+  rsiInfo.textContent=`RSI(${rsiPeriod}) 当前 ${value(rsiValues[latest])}${finished(bars[latest])?'':'（未收盘，实时变化）'} · 上一根收盘 ${closed<0?'数据不足':value(rsiValues[closed])} · ${hoverTime(bars[i])} RSI ${value(rsiValues[i])} · ${bars[i].orders??0}笔 · 开 ${num(bars[i].open)} / 高 ${num(bars[i].high)} / 低 ${num(bars[i].low)} / 收 ${num(bars[i].close)} U`;
+  if(index==null){cursor.innerHTML='';return;}
+  const xx=x(i),v=rsiValues[i];cursor.innerHTML=`<line x1="${xx}" x2="${xx}" y1="20" y2="${rsiToggle.checked?500:310}" stroke="#8a79a8" stroke-dasharray="3 4"/>`+(rsiToggle.checked&&v!=null?`<circle cx="${xx}" cy="${500-v*1.1}" r="3" fill="#7854bd"/>`:'');
+ }
+ function refreshRSI(){
+  const n=Number(periodInput.value);
+  if(!Number.isInteger(n)||n<2||n>200){periodInput.setCustomValidity('RSI周期须为2—200的整数');periodInput.reportValidity();return;}
+  periodInput.setCustomValidity('');rsiPeriod=n;incomeRSI.period=n;incomeRSI.enabled=rsiToggle.checked;rsiValues=window.pc28RSI(bars,n);
+  const shown=rsiToggle.checked;rsiGroup.innerHTML=shown?`<text x="${L}" y="374" fill="#706280" font-size="12">RSI(${n}) · 30 / 50 / 70</text>`+window.pc28RSIPlot(rsiValues,x,L,R):'';
+  svgChart.setAttribute('height',shown?530:360);svgChart.setAttribute('viewBox',`0 0 ${W} ${shown?530:360}`);rsiInfo.hidden=!shown;describe(selected);
+ }
+ rsiToggle.onchange=refreshRSI;periodInput.onchange=refreshRSI;
+ periodInput.oninput=()=>{periodInput.setCustomValidity('');if(periodInput.validity.valid&&periodInput.value!=='')refreshRSI();};
+ svgChart.addEventListener('pointermove',e=>{const rect=svgChart.getBoundingClientRect(),coordinate=(e.clientX-rect.left)*W/rect.width;selected=Math.max(0,Math.min(bars.length-1,Math.round((coordinate-L)/(R-L)*bars.length-.5)));describe(selected);});
+ svgChart.addEventListener('pointerleave',()=>{selected=null;describe(null);});
+ svgChart.addEventListener('focusin',e=>{const g=e.target.closest('[data-income-index]');if(g){selected=Number(g.dataset.incomeIndex);describe(selected);}});
+ svgChart.addEventListener('focusout',()=>{selected=null;describe(null);});
+ refreshRSI();
  const tools=document.createElement('div');tools.className='hb-k-periods';tools.style.cssText='display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0';
  tools.innerHTML='<button type="button" data-zoom="out" aria-label="缩小K线">－ 缩小</button><button type="button" data-zoom="in" aria-label="放大K线">＋ 放大</button><button type="button" data-zoom="fit">显示全部</button><button type="button" data-zoom="reset">重置</button><label>缩放 <input type="range" min="0.1" max="8" step="0.1" value="1" aria-label="K线缩放比例" style="width:150px;display:inline-block"></label><span data-zoom-label>100%</span>';
  scroller.closest('.hb-k-frame').before(tools);
@@ -141,4 +167,4 @@ pendingIncomeCharts.set(chartId,root=>{
  cleanup.observe(document.documentElement,{childList:true,subtree:true});
  update();
 });
-return header+`<div class="hb-k-frame"><svg class="hb-k-axis" width="90" height="320" aria-hidden="true">${Array.from({length:5},(_,i)=>{const v=low+(high-low)*i/4;return `<text x="10" y="${y(v)+4}" fill="#71839a" font-size="11">${num(v)}</text>`;}).join('')}</svg><div class="hb-k-scroll"><svg width="${W}" height="360" viewBox="0 0 ${W} 360" role="img" aria-label="${names[candleInterval]}累计净收益K线">${Array.from({length:5},(_,i)=>{const v=low+(high-low)*i/4;return `<line x1="${L}" x2="${R}" y1="${y(v)}" y2="${y(v)}" stroke="#e4ebf4"/><text x="6" y="${y(v)+4}" fill="#71839a" font-size="11">${num(v)}</text>`;}).join('')}<line x1="${L}" x2="${R}" y1="${y(0)}" y2="${y(0)}" stroke="#8295ab" stroke-dasharray="4 4"/>${bars.map((b,i)=>{const color=b.close>b.open?'#df5263':b.close<b.open?'#159478':'#8b9aae',xx=x(i),top=Math.min(y(b.open),y(b.close)),h=Math.max(1,Math.abs(y(b.open)-y(b.close)));return `<g><title>${esc(hoverTime(b))} · 开 ${num(b.open)} · 高 ${num(b.high)} · 低 ${num(b.low)} · 收 ${num(b.close)} · ${b.orders}笔</title><line x1="${xx}" x2="${xx}" y1="${y(b.high)}" y2="${y(b.low)}" stroke="${color}" stroke-width="1.4"/><rect x="${xx-body/2}" y="${top}" width="${body}" height="${h}" fill="${color}"/></g>`;}).join('')}${overlay}${markers}${bars.map((b,i)=>({b,i})).filter(({i})=>i%Math.max(1,Math.ceil(bars.length/Math.max(3,Math.floor(W/140))))===0).map(({b,i})=>`<text x="${x(i)}" y="340" text-anchor="middle" fill="#71839a" font-size="10">${esc(axisLabel(b))}</text>`).join('')}</svg></div></div><p class="muted">${bars.length}根K线 · 最后收盘累计收益 ${cash(bars.at(-1).close)}U；K线使用全部已结算订单逐笔聚合，不使用抽样曲线。</p>`;};
+return header+`<div class="hb-k-frame"><svg class="hb-k-axis" width="90" height="320" aria-hidden="true">${Array.from({length:5},(_,i)=>{const v=low+(high-low)*i/4;return `<text x="10" y="${y(v)+4}" fill="#71839a" font-size="11">${num(v)}</text>`;}).join('')}</svg><div class="hb-k-scroll"><svg width="${W}" height="360" viewBox="0 0 ${W} 360" role="img" aria-label="${names[candleInterval]}累计净收益K线">${Array.from({length:5},(_,i)=>{const v=low+(high-low)*i/4;return `<line x1="${L}" x2="${R}" y1="${y(v)}" y2="${y(v)}" stroke="#e4ebf4"/><text x="6" y="${y(v)+4}" fill="#71839a" font-size="11">${num(v)}</text>`;}).join('')}<line x1="${L}" x2="${R}" y1="${y(0)}" y2="${y(0)}" stroke="#8295ab" stroke-dasharray="4 4"/>${bars.map((b,i)=>{const color=b.close>b.open?'#df5263':b.close<b.open?'#159478':'#8b9aae',xx=x(i),top=Math.min(y(b.open),y(b.close)),h=Math.max(1,Math.abs(y(b.open)-y(b.close)));return `<g data-income-index="${i}" tabindex="0" role="img" aria-label="${esc(hoverTime(b))}，累计收益${num(b.close)}U"><title>${esc(hoverTime(b))} · 开 ${num(b.open)} · 高 ${num(b.high)} · 低 ${num(b.low)} · 收 ${num(b.close)} · ${b.orders}笔</title><line x1="${xx}" x2="${xx}" y1="${y(b.high)}" y2="${y(b.low)}" stroke="${color}" stroke-width="1.4"/><rect x="${xx-body/2}" y="${top}" width="${body}" height="${h}" fill="${color}"/></g>`;}).join('')}${overlay}${markers}${bars.map((b,i)=>({b,i})).filter(({i})=>i%Math.max(1,Math.ceil(bars.length/Math.max(3,Math.floor(W/140))))===0).map(({b,i})=>`<text x="${x(i)}" y="340" text-anchor="middle" fill="#71839a" font-size="10">${esc(axisLabel(b))}</text>`).join('')}<g data-income-rsi-plot style="pointer-events:none"></g><g data-income-cursor style="pointer-events:none"></g></svg></div></div><p class="muted">${bars.length}根K线 · 最后收盘累计收益 ${cash(bars.at(-1).close)}U；K线使用全部已结算订单逐笔聚合，不使用抽样曲线。</p>`;};

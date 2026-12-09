@@ -9,8 +9,11 @@ from .trend_strategy import risk_reason,signal,progress
 from .strategy_capital import sync_capital
 from .algorithm_hall import BY_ID,VERIFIED,predict,ranked_algorithms,RollingRanking,ALGORITHMS_PER_AXIS
 PREVIOUS_AMOUNT_KINDS=('previous','algorithm','algorithm_rank')
-KINDS=('hourly','majority','previous','single','algorithm','algorithm_rank','combo_reverse');BJ=ZoneInfo('Asia/Shanghai')
+KINDS=('hourly','majority','previous','single','algorithm','algorithm_rank','combo_reverse','pattern_alert');BJ=ZoneInfo('Asia/Shanghai')
 def defaults(cfg,kind,axis='size'):
+ if kind=='pattern_alert':
+  from .pattern_alert import defaults as pattern_defaults
+  return pattern_defaults(cfg,axis)
  value={'strategy_type':kind,'axis':axis,'direction':None,'win_limit':5 if kind=='majority' else 0,'pause_draws':20,'win_loss_difference_limit':0,'observe_hours':2,'hour_difference':5,'follow_hours':2,'lookback':20,'base_cents':10000,'loss_increment_cents':0,'multiplier_hundredths':100,'stake_mode':'fixed','max_losses':3,'initial_balance':cfg['simulation']['initial_balance'],**{k:cfg['simulation'][k] for k in ('daily_loss_limit','max_drawdown','max_stake')}}
  if kind=='single':value.update(direction='单',axis='parity',stake_mode='fixed',win_limit=0,base_cents=cfg['simulation']['fixed']['base_cents'])
  if kind=='single':value.update(stake_mode='adjust',win_decrement_cents=0,stake_floor='market',max_increase_steps=0,max_decrease_steps=0)
@@ -96,6 +99,9 @@ def previous_amount(stake,outcome,settings,state=None):
  return amount
 
 def validate(cfg,value):
+ if isinstance(value,dict) and value.get('strategy_type')=='pattern_alert':
+  from .pattern_alert import validate as pattern_validate
+  return pattern_validate(cfg,value)
  if not isinstance(value,dict):raise ValueError('策略参数必须是对象')
  if value.get('strategy_type')=='previous':
   from .previous_types import validate_types
@@ -207,6 +213,9 @@ def settle_one(c,o,r,a):
   from .combo_reverse import settled
   settled(state,settings,paid['outcome'],o['stake'],o['step'],o['target_draw'])
  if settings['strategy_type']=='algorithm':settle_algorithm_round(state,settings,paid['outcome'],o['target_draw'])
+ if settings['strategy_type']=='pattern_alert':
+  from .pattern_alert import settled as pattern_settled
+  pattern_settled(state,settings,paid['outcome'],o['step'],o['target_draw'])
  if settings['strategy_type'] in ('majority','single') and not adjusts_amount(settings):
   if reset:state['cycle']=state.get('cycle',1)+1
  win_pause.settled(state,paid['outcome'],o['target_draw'],settings.get('win_limit',5 if settings['strategy_type']=='majority' else 0),settings.get('pause_draws',20), settings.get('win_loss_difference_limit',0))
@@ -267,6 +276,11 @@ def tick_one(c,a,history,cfg,now,selection_type=None):
  pending=c.execute("SELECT 1 FROM custom_orders WHERE strategy=? AND status='pending' AND json_extract(strategy_json,'$.previous_type')=?",(key,selection_type)).fetchone() if selection_type else c.execute("SELECT 1 FROM custom_orders WHERE strategy=? AND status='pending'",(key,)).fetchone()
  if pending:reason='等待上一单结算'
  if settings['strategy_type']=='single':direction=settings['direction'];evidence=[{'cutoff_draw':latest['id'],'fixed_direction':direction}]
+ elif settings['strategy_type']=='pattern_alert':
+  if not reason:
+   from .pattern_alert import signal as pattern_signal
+   direction,match,why=pattern_signal(history,settings,state);evidence=[{'cutoff_draw':latest['id'],'reason':why,'pattern':match}]
+   if not direction:reason=why
  elif settings['strategy_type']=='combo_reverse':
   if not reason:
    from .combo_reverse import signal as combo_signal
@@ -316,11 +330,11 @@ def tick_one(c,a,history,cfg,now,selection_type=None):
   if not transient:c.execute('INSERT INTO custom_decisions VALUES(?,?,?,?,?)',(decision_key,target,utcnow(),'skip',reason))
   return
  if algorithm_state is not None:state=algorithm_state
- cycle=state.setdefault('cycle',1);step=state.get('attempt',0)+1 if settings['strategy_type'] in ('combo_reverse','hourly',*PREVIOUS_AMOUNT_KINDS) else state.get('losses',0)+1
+ cycle=state.setdefault('cycle',1);step=state.get('attempt',0)+1 if settings['strategy_type'] in ('pattern_alert','combo_reverse','hourly',*PREVIOUS_AMOUNT_KINDS) else state.get('losses',0)+1
  plan={'strategy_type':settings['strategy_type'],'settings':settings,'evidence':evidence,'follow_start':state.get('follow_start'),'follow_end':state.get('follow_end')}
  if selection_type:plan['previous_type']=selection_type
  cur=c.execute("INSERT INTO custom_orders(strategy,target_draw,cutoff_draw,created,direction,ratio,stake,status,cycle,step,strategy_json,odds_json,restart_policy) VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?)",(key,target,latest['id'],utcnow(),direction,ratio,stake,cycle,step,json.dumps(plan,ensure_ascii=False),json.dumps(cfg['odds']),'follow'))
- balance=a['balance']-stake;c.execute('INSERT INTO custom_ledger(strategy,order_id,created,kind,amount,balance) VALUES(?,?,?,?,?,?)',(key,cur.lastrowid,utcnow(),'stake',-stake,balance));c.execute('UPDATE custom_strategies SET balance=?,state=? WHERE id=?',(balance,json.dumps(state,ensure_ascii=False),key));c.execute('INSERT INTO custom_decisions VALUES(?,?,?,?,?)',(decision_key,target,utcnow(),'order',evidence[0]['reason'] if settings['strategy_type'] in ('algorithm','algorithm_rank') else '单边固定买'+direction if settings['strategy_type']=='single' else '跟随上一期'+direction if settings['strategy_type']=='previous' else '连续小时少数方向一致，进入跟随期' if settings['strategy_type']=='hourly' else '占优跟随；持平沿用上一笔方向'))
+ balance=a['balance']-stake;c.execute('INSERT INTO custom_ledger(strategy,order_id,created,kind,amount,balance) VALUES(?,?,?,?,?,?)',(key,cur.lastrowid,utcnow(),'stake',-stake,balance));c.execute('UPDATE custom_strategies SET balance=?,state=? WHERE id=?',(balance,json.dumps(state,ensure_ascii=False),key));c.execute('INSERT INTO custom_decisions VALUES(?,?,?,?,?)',(decision_key,target,utcnow(),'order',evidence[0]['reason'] if settings['strategy_type'] in ('algorithm','algorithm_rank','pattern_alert') else '单边固定买'+direction if settings['strategy_type']=='single' else '跟随上一期'+direction if settings['strategy_type']=='previous' else '连续小时少数方向一致，进入跟随期' if settings['strategy_type']=='hourly' else '占优跟随；持平沿用上一笔方向'))
 
 def rule_text(s):
  text=_rule_text(s)+(amount_bands.description(s) if adjusts_amount(s) else '')
@@ -337,6 +351,9 @@ def rule_text(s):
  return text
 
 def _rule_text(s):
+ if s.get('strategy_type')=='pattern_alert':
+  from .pattern_alert import description
+  return description(s)
  if s.get('strategy_type')=='previous' and s.get('previous_types') is not None:
   from .previous_types import TYPES
   return '上期跟随：'+'、'.join(TYPES[k] for k in s['previous_types'])+f"；同一策略，各类型独立金额与加减额；基础{s['base_cents']/100:g}U，赢减{s['win_decrement_cents']/100:g}U，亏加{s['loss_increment_cents']/100:g}U；组合仅匹配时跟随，退本金额不变；共用策略资金风控"

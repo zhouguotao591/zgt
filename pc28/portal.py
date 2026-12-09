@@ -38,7 +38,7 @@ def portal_html(service,admin,user):
  header=('<span id="account-name">'+html.escape(user['username'])+'</span><button id="account-password" class="secondary">修改密码</button><button id="account-logout" class="secondary">退出</button>') if user else '<button class="secondary" data-open-auth="login">登录</button><button data-open-auth="register">注册</button>'
  source=source.replace('<div class="header-right">','<div class="header-right">'+('' if admin else '<a href="/member">会员中心</a>')+header,1)
  if admin:source=source.replace('<footer>',(service.root/'web/admin-sections.html').read_text(encoding='utf-8')+(service.root/'web/robot-accounts-section.html').read_text(encoding='utf-8')+(service.root/'web/ai-admin-section.html').read_text(encoding='utf-8')+'<footer>',1)
- source=source.replace('</head>','<script src="/income-chart.js" defer></script></head>',1)
+ source=source.replace('</head>','<script src="/rsi.js" defer></script><script src="/income-chart.js" defer></script></head>',1)
  if admin:source=source.replace('</head>','<link rel="stylesheet" href="/algorithm-hall.css"><script src="/algorithm-hall.js" defer></script></head>',1)
  if admin:source=source.replace('</head>','<link rel="stylesheet" href="/money-plans.css"><script src="/money-plans.js" defer></script></head>',1).replace('<footer>',(service.root/'web/money-plans-section.html').read_text(encoding='utf-8')+'<footer>',1)
  if admin:source=source.replace('</head>','<link rel="stylesheet" href="/strategy-phases.css"><script src="/strategy-phases.js" defer></script></head>',1).replace('<footer>',(service.root/'web/strategy-phases-section.html').read_text(encoding='utf-8')+'<footer>',1)

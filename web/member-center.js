@@ -29,11 +29,13 @@ function toast(message) {
   let view=['home','orders','me'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
   let retry=()=>verify(true);
   let profitInterval='1h', profitSequence=0;
+  let rsiPeriod=14,rsiEnabled=true;
 
   async function loadProfit() {
     const sequence=++profitSequence;
     el('mc-profit-status').textContent='正在读取盈利 K 线…';
     el('mc-profit-chart').replaceChildren();
+    el('mc-rsi-controls')?.remove();
     el('mc-profit-detail').textContent='';
     for(const b of document.querySelectorAll('[data-profit-interval]'))b.setAttribute('aria-pressed',String(b.dataset.profitInterval===profitInterval));
     try {
@@ -46,6 +48,7 @@ function toast(message) {
       const pad=Math.max((high-low)*.1,100);low-=pad;high+=pad;
       const y=v=>top+(high-v)/(high-low)*(height-top-bottom);
       const step=(width-left-right)/rows.length;
+      let rsi=window.pc28RSI(rows,rsiPeriod),activeIndex=null;
       const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
       svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
       svg.setAttribute('role','group');svg.setAttribute('aria-label','累计净收益K线图，可聚焦每根K线查看详情');
@@ -64,15 +67,38 @@ function toast(message) {
         const x=left+(i+.5)*step, color=r.close>r.open?'#cf3948':r.close<r.open?'#168466':'#73859a';
         shape('line',{x1:x,x2:x,y1:y(r.high),y2:y(r.low),stroke:color,'stroke-width':1.5});
         const body=shape('rect',{x:x-step*.32,y:Math.min(y(r.open),y(r.close)),width:step*.64,height:Math.max(1.5,Math.abs(y(r.open)-y(r.close))),fill:color});
-        const detail=time(r.time)+' 起 · '+(r.complete?'已结束':'进行中')+' · 开 '+amount(r.open)+' / 高 '+amount(r.high)+' / 低 '+amount(r.low)+' / 收 '+amount(r.close)+' · 本周期净收益 '+amount(r.net)+' · '+r.draws+' 个开奖时点';
+        const detail=time(r.time)+' 起 · '+(r.complete?'已结束':'未收盘，实时变化')+' · 开 '+amount(r.open)+' / 高 '+amount(r.high)+' / 低 '+amount(r.low)+' / 收 '+amount(r.close)+' · 本周期净收益 '+amount(r.net)+' · '+r.draws+' 个开奖时点';
         body.setAttribute('tabindex','0');body.setAttribute('role','img');body.setAttribute('aria-label',detail);
         const title=document.createElementNS(svg.namespaceURI,'title');title.textContent=detail;body.append(title);
-        for(const event of ['mouseenter','focus','click'])body.addEventListener(event,()=>{el('mc-profit-detail').textContent=detail;});
+        for(const event of ['mouseenter','focus','click'])body.addEventListener(event,()=>{activeIndex=i;showRSI(i,detail);});
         if(i%24===0||i===rows.length-1)shape('text',{x,y:height-15,'text-anchor':'middle',fill:'#526881','font-size':11},time(r.time).slice(5,profitInterval==='1d'?10:16));
       });
       el('mc-profit-chart').replaceChildren(svg);
+      const rsiLayer=shape('g',{'pointer-events':'none'}),crosshair=shape('g',{'pointer-events':'none'});
+      let controls=el('mc-rsi-controls');
+      if(!controls){controls=document.createElement('div');controls.id='mc-rsi-controls';el('mc-profit-chart').before(controls);}
+      controls.innerHTML=`<label><input type="checkbox" data-mc-rsi ${rsiEnabled?'checked':''}>显示 RSI</label> <label>RSI周期 <input type="number" min="2" max="200" step="1" value="${rsiPeriod}" aria-label="RSI周期" data-mc-rsi-period></label> <button type="button" data-mc-zoom="out">缩小</button> <button type="button" data-mc-zoom="in">放大</button> <button type="button" data-mc-zoom="reset">重置</button><p>RSI基于已加载的收益收盘值，不是开奖预测；无下注时段收益持平，请结合订单量和暂停状态判断。少于周期+1根时显示数据不足。</p>`;
+      const formatRSI=v=>v==null?'数据不足':v.toFixed(2),x=i=>left+(i+.5)*step;
+      function showRSI(i,detail=''){
+        const closed=rows.findLastIndex((r,j)=>j<rows.length-1&&r.complete),last=rows.length-1;
+        el('mc-profit-detail').textContent=(detail||time(rows[i].time)+' · 累计净收益 '+amount(rows[i].close))+ (rsiEnabled?` · RSI(${rsiPeriod}) ${formatRSI(rsi[i])} · 当前 ${formatRSI(rsi[last])}${rows[last].complete?'':'（未收盘，实时变化）'} · 上一根收盘 ${closed<0?'数据不足':formatRSI(rsi[closed])}`:'');
+        crosshair.innerHTML=activeIndex==null?'':`<line x1="${x(i)}" x2="${x(i)}" y1="20" y2="${rsiEnabled?450:276}" stroke="#8a79a8" stroke-dasharray="3 4"/>`+(rsiEnabled&&rsi[i]!=null?`<circle cx="${x(i)}" cy="${450-rsi[i]*1.1}" r="3" fill="#7854bd"/>`:'');
+      }
+      function updateRSI(){
+        const input=controls.querySelector('[data-mc-rsi-period]'),n=Number(input.value);
+        if(!Number.isInteger(n)||n<2||n>200){input.setCustomValidity('RSI周期须为2—200的整数');input.reportValidity();return;}
+        input.setCustomValidity('');rsiPeriod=n;rsiEnabled=controls.querySelector('[data-mc-rsi]').checked;rsi=window.pc28RSI(rows,n);
+        svg.setAttribute('viewBox',`0 0 ${width} ${rsiEnabled?480:height}`);
+        rsiLayer.innerHTML=rsiEnabled?`<text x="${left}" y="326" fill="#706280" font-size="12">RSI(${n}) · 30 / 50 / 70</text>`+window.pc28RSIPlot(rsi,x,left,width-right,340,450):'';showRSI(activeIndex??rows.length-1);
+      }
+      controls.querySelector('[data-mc-rsi]').onchange=updateRSI;controls.querySelector('[data-mc-rsi-period]').onchange=updateRSI;
+      controls.querySelector('[data-mc-rsi-period]').oninput=e=>{e.target.setCustomValidity('');if(e.target.validity.valid&&e.target.value!=='')updateRSI();};
+      let zoom=1;controls.querySelectorAll('[data-mc-zoom]').forEach(b=>b.onclick=()=>{zoom=b.dataset.mcZoom==='reset'?1:Math.max(.5,Math.min(5,zoom*(b.dataset.mcZoom==='in'?1.4:1/1.4)));svg.style.width=Math.max(760,el('mc-profit-chart').clientWidth)*zoom+'px';});
+      svg.addEventListener('pointermove',e=>{const rect=svg.getBoundingClientRect();activeIndex=Math.max(0,Math.min(rows.length-1,Math.round(((e.clientX-rect.left)*width/rect.width-left)/step-.5)));const r=rows[activeIndex];showRSI(activeIndex,time(r.time)+' · 开 '+amount(r.open)+' / 高 '+amount(r.high)+' / 低 '+amount(r.low)+' / 收 '+amount(r.close)+' · '+r.draws+' 个开奖时点');});
+      const reset=()=>{activeIndex=null;showRSI(rows.length-1);};svg.addEventListener('pointerleave',reset);svg.addEventListener('focusout',reset);
+      updateRSI();
       const last=rows[rows.length-1];
-      el('mc-profit-detail').textContent='最新周期 '+time(last.time)+' · 累计净收益 '+amount(last.close)+' · 本周期 '+amount(last.net);
+      showRSI(rows.length-1,'最新周期 '+time(last.time)+' · 累计净收益 '+amount(last.close)+' · 本周期 '+amount(last.net));
     } catch(error) {
       if(sequence!==profitSequence)return;
       el('mc-profit-status').textContent='盈利 K 线读取失败';

@@ -94,7 +94,7 @@ class Handler(BaseHTTPRequestHandler):
     self.send(200,(s.root/'web'/p.path[1:]).read_bytes(),('application/javascript' if p.path.endswith('.js') else 'text/css')+'; charset=utf-8');return
    public_apis={'/api/status','/api/tools','/api/draws','/api/ai-analysis'}
    member_apis=public_apis|{'/api/algorithms','/api/algorithm-detail','/api/strategy-center'}
-   public_assets={'/app.js','/style.css','/tools.js','/tools.css','/trend-strategy.js','/account.js','/portal.css','/algorithm-hall.js','/income-chart.js','/algorithm-hall.css','/strategy-center.js','/strategy-center.css','/member-auth.js','/member-auth.css','/ai-analysis.js','/ai-analysis.css'}
+   public_assets={'/rsi.js','/app.js','/style.css','/tools.js','/tools.css','/trend-strategy.js','/account.js','/portal.css','/algorithm-hall.js','/income-chart.js','/algorithm-hall.css','/strategy-center.js','/strategy-center.css','/member-auth.js','/member-auth.css','/ai-analysis.js','/ai-analysis.css'}
    if p.path=='/admin':
     if not user:self.redirect('/admin/setup' if auth.setup_needed() else '/admin/login');return
     auth.require(user,True);self.send(200,portal_html(s,True,user),'text/html; charset=utf-8');return
@@ -165,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
    if p.path=='/api/strategy-defaults':
     from .follow_strategy import defaults
     q=parse_qs(p.query);kind=q.get('kind',['hourly'])[0];axis=q.get('axis',['size'])[0]
-    if kind not in ('hourly','majority','previous','single','algorithm','algorithm_rank','combo_reverse') or axis not in ('size','parity'):raise ValueError('策略类型或维度无效')
+    if kind not in ('hourly','majority','previous','single','algorithm','algorithm_rank','combo_reverse','pattern_alert') or axis not in (('size','parity','combo') if kind=='pattern_alert' else ('size','parity')):raise ValueError('策略类型或维度无效')
     self.send(200,defaults(s.cfg,kind,axis));return
    if p.path=='/api/history-backtests':
     from .history_backtest import metadata
@@ -215,7 +215,7 @@ class Handler(BaseHTTPRequestHandler):
     if Path(name).name!=name or not name or '..' in name:raise ValueError('文件路径错误')
     f=s.root/'data/exports'/name
    else:
-    names={'/strategy-phases.js':'strategy-phases.js','/strategy-phases.css':'strategy-phases.css','/trend-risk.js':'trend-risk.js','/trend-risk.css':'trend-risk.css','/':'index.html','/app.js':'app.js','/style.css':'style.css','/tools.js':'tools.js','/tools.css':'tools.css','/trend-strategy.js':'trend-strategy.js','/strategies.js':'strategies.js','/history-backtest.js':'history-backtest.js','/admin.js':'admin.js','/member-admin.js':'member-admin.js','/admin-bootstrap.js':'admin-bootstrap.js','/access-admin.js':'access-admin.js','/access-management.js':'access-management.js','/account.js':'account.js','/portal.css':'portal.css','/algorithm-hall.js':'algorithm-hall.js','/income-chart.js':'income-chart.js','/algorithm-hall.css':'algorithm-hall.css','/member-auth.js':'member-auth.js','/member-auth.css':'member-auth.css','/profit-curve.js':'profit-curve.js','/robot.js':'robot.js','/money-plans.js':'money-plans.js','/money-plans.css':'money-plans.css','/robot-management.js':'robot-management.js','/robot-accounts.css':'robot-accounts.css','/ai-analysis.js':'ai-analysis.js','/ai-analysis.css':'ai-analysis.css','/ai-admin.js':'ai-admin.js','/strategy-center.js':'strategy-center.js','/strategy-center.css':'strategy-center.css'}
+    names={'/rsi.js':'rsi.js','/strategy-phases.js':'strategy-phases.js','/strategy-phases.css':'strategy-phases.css','/trend-risk.js':'trend-risk.js','/trend-risk.css':'trend-risk.css','/':'index.html','/app.js':'app.js','/style.css':'style.css','/tools.js':'tools.js','/tools.css':'tools.css','/trend-strategy.js':'trend-strategy.js','/strategies.js':'strategies.js','/history-backtest.js':'history-backtest.js','/admin.js':'admin.js','/member-admin.js':'member-admin.js','/admin-bootstrap.js':'admin-bootstrap.js','/access-admin.js':'access-admin.js','/access-management.js':'access-management.js','/account.js':'account.js','/portal.css':'portal.css','/algorithm-hall.js':'algorithm-hall.js','/income-chart.js':'income-chart.js','/algorithm-hall.css':'algorithm-hall.css','/member-auth.js':'member-auth.js','/member-auth.css':'member-auth.css','/profit-curve.js':'profit-curve.js','/robot.js':'robot.js','/money-plans.js':'money-plans.js','/money-plans.css':'money-plans.css','/robot-management.js':'robot-management.js','/robot-accounts.css':'robot-accounts.css','/ai-analysis.js':'ai-analysis.js','/ai-analysis.css':'ai-analysis.css','/ai-admin.js':'ai-admin.js','/strategy-center.js':'strategy-center.js','/strategy-center.css':'strategy-center.css'}
     if p.path not in names:self.send(404,{'error':'不存在'});return
     f=s.root/'web'/names[p.path]
    if not f.is_file():self.send(404,{'error':'文件不存在'});return
