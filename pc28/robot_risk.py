@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS robot_risk(
 CREATE TABLE IF NOT EXISTS robot_risk_holds(
  outbox_id INTEGER PRIMARY KEY, bot_id INTEGER NOT NULL, stake INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS robot_risk_holds_bot ON robot_risk_holds(bot_id);
+CREATE TABLE IF NOT EXISTS robot_run_limits(bot_id INTEGER PRIMARY KEY,draw_limit INTEGER NOT NULL DEFAULT 0,baseline INTEGER NOT NULL DEFAULT 0);
 """
 
 
@@ -244,6 +245,15 @@ def calibrate(c, bot_id, available):
 
 
 def admit(c, bot_id, members):
+    run=run_state(c,bot_id)
+    if run['limit']:
+        ids={m['id'] for m in members}
+        used=set()
+        for row in c.execute('''SELECT id,target_draw FROM robot_outbox WHERE bot_id=? AND id>? AND is_test=0
+            AND (attempts>0 OR id IN (SELECT outbox_id FROM robot_risk_holds WHERE bot_id=?))''',(bot_id,run['baseline'],bot_id)):
+            if row['id'] not in ids:used.add(row['target_draw'])
+        targets={r[0] for m in members for r in c.execute('SELECT target_draw FROM robot_outbox WHERE id=?',(m['id'],))}
+        if len(used|targets)>run['limit']:return '本次机器人下单期数已达上限'
     risk = check(c, bot_id)
     if not risk:
         return ''
@@ -268,6 +278,19 @@ def admit(c, bot_id, members):
     c.executemany('INSERT OR IGNORE INTO robot_risk_holds VALUES(?,?,?)',
                   ((row['id'], bot_id, row['push_cents']) for row in members))
     return ''
+
+
+def run_state(c,bot_id):
+    row=c.execute('SELECT * FROM robot_run_limits WHERE bot_id=?',(bot_id,)).fetchone()
+    if not row:return {'limit':0,'used':0,'baseline':0}
+    used=c.execute('SELECT COUNT(DISTINCT target_draw) FROM robot_outbox WHERE bot_id=? AND id>? AND is_test=0 AND attempts>0',(bot_id,row['baseline'])).fetchone()[0]
+    return {'limit':row['draw_limit'],'used':used,'baseline':row['baseline']}
+
+
+def start_run(c,bot_id,limit):
+    from .robot_accounts import integer
+    limit=integer(limit,'本次最多下单期数',0,1000000)
+    c.execute('INSERT INTO robot_run_limits VALUES(?,?,(SELECT COALESCE(MAX(id),0) FROM robot_outbox WHERE bot_id=?)) ON CONFLICT(bot_id) DO UPDATE SET draw_limit=excluded.draw_limit,baseline=excluded.baseline',(bot_id,limit,bot_id))
 
 
 def reset_streaks(c, bot_id):

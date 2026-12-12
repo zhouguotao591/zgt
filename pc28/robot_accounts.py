@@ -241,7 +241,8 @@ class Accounts:
   from contextlib import closing
   with closing(self.db.connect()) as c:
    c.execute('BEGIN')
-   for bot in a['bots']:bot['risk']=robot_risk.state(c,bot['id'])
+   for bot in a['bots']:
+    bot['risk']=robot_risk.state(c,bot['id']);bot['run']=robot_risk.run_state(c,bot['id'])
   return a
  def risk_action(self,body,user,ip):
   key=integer(body.get('id'),'账号ID');bid=integer(body.get('bot_id'),'机器人ID')
@@ -323,6 +324,7 @@ class Accounts:
     enabled=flag(body.get('enabled',False));deleted=flag(body.get('deleted',False))
     if deleted and c.execute('SELECT 1 FROM robot_subscriptions WHERE bot_id=? AND enabled=1',(b['id'],)).fetchone():raise ValueError('请先迁移或停用该机器人的订阅，再删除')
     if deleted and a['default_bot_id']==b['id']:raise ValueError('请先指定其他默认机器人')
+    if enabled and not b['enabled']:robot_risk.start_run(c,b['id'],body.get('draw_limit',0))
     c.execute('UPDATE robot_bots SET enabled=?,deleted=?,version=version+1,updated=? WHERE id=?',(enabled,deleted,now,b['id']))
     if deleted:self._cancel(c,[b['binding_id']],'机器人已删除');c.execute('UPDATE robot_bindings SET enabled=0,deleted=1 WHERE id=?',(b['binding_id'],))
    elif kind=='account-control':c.execute('UPDATE robot_accounts SET enabled=? WHERE id=?',(flag(body.get('enabled')),key))
