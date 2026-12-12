@@ -89,7 +89,10 @@ class Accounts:
   if mapping:
    a=c.execute('SELECT * FROM robot_accounts WHERE id=?',(mapping['account_id'],)).fetchone()
    if (a['platform_id'],a['user_id'],a['external_account_id'])!=(b['platform_id'],b['user_id'],b['account_id']):raise ValueError('已有绑定的会员、平台及外部账号不可改投，请新增账号')
-   aid=a['id'];bid=mapping['bot_id'];c.execute('UPDATE robot_bots SET enabled=?,signal_type=?,version=version+1,updated=? WHERE id=?',(b['enabled'],b['signal_type'],now,bid))
+   aid=a['id'];bid=mapping['bot_id']
+   old_bot=c.execute('SELECT enabled FROM robot_bots WHERE id=?',(bid,)).fetchone()
+   if not migration and b['enabled'] and (not old_bot['enabled'] or not a['enabled']):robot_risk.reset_streaks(c,bid)
+   c.execute('UPDATE robot_bots SET enabled=?,signal_type=?,version=version+1,updated=? WHERE id=?',(b['enabled'],b['signal_type'],now,bid))
    c.execute('UPDATE robot_accounts SET version=version+1,updated=? WHERE id=?',(now,aid))
    if c.execute('SELECT COUNT(*) FROM robot_bots WHERE account_id=? AND deleted=0',(aid,)).fetchone()[0]==1:c.execute('UPDATE robot_accounts SET enabled=? WHERE id=?',(b['enabled'],aid))
   else:
@@ -137,6 +140,7 @@ class Accounts:
   for bot in c.execute('SELECT * FROM robot_bots WHERE account_id=? AND deleted=0',(aid,)).fetchall():
    subs=c.execute('SELECT * FROM robot_subscriptions WHERE account_id=? AND bot_id=? AND enabled=1 ORDER BY strategy_id',(aid,bot['id'])).fetchall();ids=[s['strategy_id'] for s in subs];amounts={s['strategy_id']:({'mode':'plan','plan_id':s['money_plan_id']} if s['amount_mode']=='plan' else {'mode':'fixed','cents':s['fixed_cents']} if s['amount_mode']=='fixed' else {'mode':'ratio','ratio_units':s['ratio_units']}) for s in subs};enabled=int(a['enabled'] and bot['enabled'] and bool(ids));old=c.execute('SELECT * FROM robot_bindings WHERE id=?',(bot['binding_id'],)).fetchone() if bot['binding_id'] else None
    if old and not old['deleted'] and (old['signal_type'],old['enabled'],json.loads(old['strategy_ids']),json.loads(old['strategy_amounts']))==(bot['signal_type'],enabled,ids,amounts):continue
+   if old and enabled and (not old['enabled'] or old['deleted']):robot_risk.reset_streaks(c,bot['id'])
    starts=json.dumps(self.maximums(c));base=10000
    if old:
     binding=old['id'];c.execute('UPDATE robot_bindings SET deleted=0,enabled=?,signal_type=?,strategy_ids=?,strategy_amounts=?,starts=?,updated=?,default_cents=? WHERE id=?',(enabled,bot['signal_type'],json.dumps(ids),json.dumps(amounts),starts,now,base,binding));self._cancel(c,[binding],'账号、机器人或订阅已变更，取消旧批次')

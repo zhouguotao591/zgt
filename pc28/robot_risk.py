@@ -20,6 +20,7 @@ def migrate(c):
         ('fixed_stop_balance', 'INTEGER NOT NULL DEFAULT 0'),
         ('calibration_revision', 'INTEGER NOT NULL DEFAULT 0'),
         ('daily_loss_limit', 'INTEGER NOT NULL DEFAULT 0'),
+        ('session_loss_limit', 'INTEGER NOT NULL DEFAULT 0'),
         ('max_drawdown', 'INTEGER NOT NULL DEFAULT 0'),
         ('max_stake', 'INTEGER NOT NULL DEFAULT 0'),
         ('win_limit', 'INTEGER NOT NULL DEFAULT 0'),
@@ -27,6 +28,7 @@ def migrate(c):
         ('pause_draws', 'INTEGER NOT NULL DEFAULT 20'),
         ('pause_until_draw', 'INTEGER NOT NULL DEFAULT 0'),
         ('streak_baseline', 'INTEGER NOT NULL DEFAULT 0'),
+        ('streak_outbox_baseline', 'INTEGER NOT NULL DEFAULT 0'),
         ('merged_loss_limit', 'INTEGER NOT NULL DEFAULT 0'),
         ('merged_pause_draws', 'INTEGER NOT NULL DEFAULT 20'),
         ('merged_baseline_draw', 'INTEGER NOT NULL DEFAULT 0'),
@@ -133,18 +135,20 @@ def state(c, bot_id):
     from datetime import datetime,timezone
     from zoneinfo import ZoneInfo
     day=datetime.now(timezone.utc).astimezone(ZoneInfo('Asia/Shanghai')).date()
-    daily=0;wins=losses=0;last_draw=last_order=0
-    for order in c.execute("SELECT id,pnl,outcome,target_draw,settled_at FROM member_orders WHERE bot_id=? AND status='settled' ORDER BY id",(bot_id,)):
+    daily=0;session_net=0;wins=losses=0;last_draw=last_order=0
+    for order in c.execute("SELECT id,outbox_id,pnl,outcome,target_draw,settled_at FROM member_orders WHERE bot_id=? AND status='settled' ORDER BY id",(bot_id,)):
         if order['settled_at']:
             try:
                 if datetime.fromisoformat(order['settled_at']).astimezone(ZoneInfo('Asia/Shanghai')).date()==day:daily+=order['pnl'] or 0
             except ValueError:pass
         if order['id']<=rule['streak_baseline']:continue
+        if order['outbox_id'] is not None and order['outbox_id']<=rule['streak_outbox_baseline']:continue
+        session_net+=order['pnl'] or 0
         if order['outcome']=='win':wins+=1;losses=0
         elif order['outcome']=='loss':losses+=1;wins=0
         last_draw=order['target_draw'];last_order=order['id']
     merged_losses,merged_last=merged_streak(c,bot_id,rule['merged_baseline_draw'])
-    return {**dict(rule), 'merged_loss_streak':merged_losses,'merged_last_draw':merged_last, 'net': net, 'peak': peak, 'floor': floor,'daily_net':daily,
+    return {**dict(rule), 'merged_loss_streak':merged_losses,'merged_last_draw':merged_last, 'net': net, 'peak': peak, 'floor': floor,'daily_net':daily,'session_net':session_net,
             'win_streak':wins,'loss_streak':losses,'last_draw':last_draw,'last_order':last_order,
             'risk_capital': risk_capital, 'funds': funds, 'available': funds-risk_pending-risk_held,
             'risk_pending': risk_pending, 'risk_held': risk_held,
@@ -156,7 +160,8 @@ def check(c, bot_id):
     if risk and risk['pause_until_draw']:
         latest=c.execute('SELECT COALESCE(MAX(id),0) FROM draws').fetchone()[0]
         if latest>=risk['pause_until_draw']:
-            c.execute("UPDATE robot_risk SET paused='',pause_until_draw=0,streak_baseline=?,merged_baseline_draw=? WHERE bot_id=?",(risk['last_order'],latest,bot_id))
+            reset_streaks(c,bot_id)
+            c.execute("UPDATE robot_risk SET paused='',pause_until_draw=0 WHERE bot_id=?",(bot_id,))
             risk=state(c,bot_id)
     if risk and not risk['paused']:
         reason = ('机器人可用金额不足，停止下单' if risk['available'] <= 0
@@ -166,6 +171,7 @@ def check(c, bot_id):
                   else '触及移动止损线' if risk['net'] <= risk['floor'] and risk['peak'] >= risk['profit_target']
                   else '触及固定止损线' if risk['net'] <= risk['floor']
                   else '触及机器人单日最大亏损' if risk['daily_loss_limit'] and risk['daily_net']<=-risk['daily_loss_limit']
+                  else '触及机器人单次最大亏损' if risk['session_loss_limit'] and risk['session_net']<=-risk['session_loss_limit']
                   else '触及机器人最大回撤' if risk['max_drawdown'] and risk['peak']-risk['net']>=risk['max_drawdown']
                   else '')
         if not reason and ((risk['win_limit'] and risk['win_streak']>=risk['win_limit']) or (risk['loss_streak_limit'] and risk['loss_streak']>=risk['loss_streak_limit'])):
@@ -205,9 +211,9 @@ def save(c, bot_id, body):
     # Omission preserves a previous absolute balance floor for older callers.
     if 'fixed_stop_balance' in body:
         c.execute('UPDATE robot_risk SET fixed_stop_balance=? WHERE bot_id=?', (fixed_stop, bot_id))
-    for key in ('daily_loss_limit','max_drawdown','max_stake','win_limit','loss_streak_limit','pause_draws','merged_loss_limit','merged_pause_draws'):
+    for key in ('daily_loss_limit','session_loss_limit','max_drawdown','max_stake','win_limit','loss_streak_limit','pause_draws','merged_loss_limit','merged_pause_draws'):
         if key in body:
-            value=integer(body[key],key,1 if key in ('pause_draws','merged_pause_draws') else 0,1000000000000 if key in ('daily_loss_limit','max_drawdown') else 2000000 if key=='max_stake' else 100000)
+            value=integer(body[key],key,1 if key in ('pause_draws','merged_pause_draws') else 0,1000000000000 if key in ('daily_loss_limit','session_loss_limit','max_drawdown') else 2000000 if key=='max_stake' else 100000)
             c.execute('UPDATE robot_risk SET '+key+'=? WHERE bot_id=?',(value,bot_id))
     if body.get('merged_loss_limit',0)>0 and (not old or not old['merged_loss_limit']):
         c.execute('UPDATE robot_risk SET merged_baseline_draw=(SELECT COALESCE(MAX(id),0) FROM draws) WHERE bot_id=?',(bot_id,))
@@ -264,6 +270,18 @@ def admit(c, bot_id, members):
     return ''
 
 
+def reset_streaks(c, bot_id):
+    """Start a new streak window without changing money or settling old orders."""
+    c.execute('''UPDATE robot_risk SET
+        streak_baseline=MAX(streak_baseline,(SELECT COALESCE(MAX(id),0) FROM member_orders WHERE bot_id=?)),
+        streak_outbox_baseline=MAX(streak_outbox_baseline,(SELECT COALESCE(MAX(id),0) FROM robot_outbox WHERE bot_id=?)),
+        merged_baseline_draw=MAX(merged_baseline_draw,
+            (SELECT COALESCE(MAX(id),0) FROM draws),
+            (SELECT COALESCE(MAX(target_draw),0) FROM member_orders WHERE bot_id=?),
+            (SELECT COALESCE(MAX(target_draw),0) FROM robot_outbox WHERE bot_id=?))
+        WHERE bot_id=?''',(bot_id,bot_id,bot_id,bot_id,bot_id))
+
+
 def resume(c, bot_id, reset):
     risk = state(c, bot_id)
     if not risk:
@@ -288,7 +306,8 @@ def resume(c, bot_id, reset):
         raise ValueError('可用金额仍低于固定止损金额，请先校准实际资金或调整止损金额')
     if risk['net'] - risk['risk_pending'] - risk['risk_held'] <= risk['floor']:
         raise ValueError('仍处于止损线，请等待结算或选择重新计算盈亏')
-    c.execute("UPDATE robot_risk SET paused='',pause_until_draw=0,streak_baseline=?,merged_baseline_draw=MAX(?,(SELECT COALESCE(MAX(id),0) FROM draws)) WHERE bot_id=?", (risk['last_order'],risk['merged_last_draw'],bot_id))
+    reset_streaks(c,bot_id)
+    c.execute("UPDATE robot_risk SET paused='',pause_until_draw=0 WHERE bot_id=?", (bot_id,))
     return state(c, bot_id)
 
 

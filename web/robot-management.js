@@ -128,6 +128,7 @@ window.pc28RobotReady=true;
     number('trailing','从盈利峰值允许回吐（%）',r?r.trailing_bps/100:50,50)+'</div>'+
     '<h4>执行预算与暂停（限制项填0代表不限）</h4><div class="ra-form-grid">'+
     number('daily-loss','单日最大亏损（U）',r?.daily_loss_limit/100||0,'','0')+
+    number('session-loss','单次最大亏损（U，0不限）',r?.session_loss_limit/100||0,'','0')+
     number('max-dd','最大回撤（U）',r?.max_drawdown/100||0,'','0')+
     number('max-stake','单笔金额上限（U）',r?.max_stake/100||0,'','0')+
     number('win-limit','连续盈利多少笔暂停',r?.win_limit||0,'','0')+
@@ -137,11 +138,11 @@ window.pc28RobotReady=true;
     number('profit-pause-amount','盈利多少金额暂停（U，0关闭）',(r?.profit_pause_amount||0)/100,'','0')+
     number('profit-pause-draws','盈利达标后停止多少期（0关闭）',r?.profit_pause_draws||0,'','0')+
     number('merged-loss','合并订单连续亏损多少笔暂停（0关闭）',r?.merged_loss_limit||0,'','0')+
-    number('merged-pause','合并订单暂停多少期后恢复',r?.merged_pause_draws||20,'','1')+'</div><p class="muted">同一机器人同一期全部有效订单结算后，必须全部不中奖（全部判负）才计连亏1笔，不按盈亏金额判断；其中任一笔中奖或退本金则清零，未结算或待核对时暂不判断。无订单的期数不计数。达到阈值暂停整个机器人，到期恢复并清零。首次开启从当前期之后开始统计。</p>'+
+    number('merged-pause','合并订单暂停多少期后恢复',r?.merged_pause_draws||20,'','1')+'</div><p class="muted">单次最大亏损按本轮机器人启用后的累计净亏损计算，盈利抵扣亏损；达到上限停止开单。重新启用或人工恢复后从0重新统计，旧在途订单不计入新一轮。普通保存配置不会清零。 同一机器人同一期全部有效订单结算后，必须全部不中奖（全部判负）才计连亏1笔，不按盈亏金额判断；其中任一笔中奖或退本金则清零，未结算或待核对时暂不判断。无订单的期数不计数。达到阈值暂停整个机器人，到期恢复并清零。机器人或账号停用后重新启用、人工恢复风控时，两项连续亏损计数均清零，仅统计重新启用后的新订单；此前在途订单继续结算但不计入新一轮连亏。首次开启从当前期之后开始统计。</p>'+
     '<p class="muted">校准金额填写接收端当前已扣除下注本金的实际可用余额。保存后以该金额重建盈亏和峰值基准，并记录当时已有的在途订单，后续结算按实际返还金额更新；新增订单继续预留资金。会员余额和机器人额度均须足够支付整批订单，可用金额低于固定止损金额时暂停。已暂停机器人请在核对资金后人工恢复。</p>';
    actions=btn('取消','data-ra-modal-close','')+'<button type="submit">保存配资风控</button>';
   }else if(m.type==='risk-resume'){
-   html+='<label>恢复时的盈亏基准<select id="ra-risk-reset"><option value="keep">保留原盈亏与盈利峰值</option><option value="reset">从当前重新计算盈亏与峰值</option></select></label><p class="muted">恢复前会重新校验止损线和在途敞口，已结算历史和未结算订单继续保留。</p>';
+   html+='<label>恢复时的盈亏基准<select id="ra-risk-reset"><option value="keep">保留原盈亏与盈利峰值</option><option value="reset">从当前重新计算盈亏与峰值</option></select></label><p class="muted">恢复前会重新校验止损线和在途敞口，已结算历史和未结算订单继续保留；无论是否重置盈亏，两项连续亏损计数都会清零，恢复前的订单不计入新一轮连亏。</p>';
    actions=btn('取消','data-ra-modal-close','')+'<button type="submit">确认恢复推送</button>';
   }else{
    html+='<label>待核对发送记录<select id="ra-risk-outbox">'+r.unresolved.map(id=>{const o=r.uncertain_orders?.find(x=>x.outbox_id===id);return '<option value="'+id+'">记录 #'+id+(o?' · 第'+o.target_draw+'期 · '+E(o.message)+' · '+money(o.stake):'')+'</option>';}).join('')+'</select></label><label><input id="ra-risk-confirmed" type="checkbox" required> 已与接收端核对，确认此条订单未执行</label>';
@@ -165,7 +166,7 @@ window.pc28RobotReady=true;
   const action=m.type.slice(5),body={id:m.account.id,bot_id:m.bot.id,bot_version:m.bot.version,action};
   if(action==='save'){
    const scaled=id=>Math.round(Number($('risk-'+id).value)*100);
-   Object.assign(body,{profit_pause_amount:scaled('profit-pause-amount'),profit_pause_draws:Number($('risk-profit-pause-draws').value),daily_loss_limit:scaled('daily-loss'),max_drawdown:scaled('max-dd'),max_stake:scaled('max-stake'),win_limit:Number($('risk-win-limit').value),loss_streak_limit:Number($('risk-loss-streak').value),merged_loss_limit:Number($('risk-merged-loss').value),merged_pause_draws:Number($('risk-merged-pause').value),pause_draws:Number($('risk-pause-draws').value),capital:scaled('capital'),loss_mode:$('risk-mode').value,loss_limit:scaled('limit'),profit_target:scaled('target'),trailing_bps:scaled('trailing'),fixed_stop_balance:scaled('fixed-stop')});if($('risk-calibration').value.trim()!=='')body.calibration_amount=scaled('calibration');
+   Object.assign(body,{profit_pause_amount:scaled('profit-pause-amount'),profit_pause_draws:Number($('risk-profit-pause-draws').value),daily_loss_limit:scaled('daily-loss'),session_loss_limit:scaled('session-loss'),max_drawdown:scaled('max-dd'),max_stake:scaled('max-stake'),win_limit:Number($('risk-win-limit').value),loss_streak_limit:Number($('risk-loss-streak').value),merged_loss_limit:Number($('risk-merged-loss').value),merged_pause_draws:Number($('risk-merged-pause').value),pause_draws:Number($('risk-pause-draws').value),capital:scaled('capital'),loss_mode:$('risk-mode').value,loss_limit:scaled('limit'),profit_target:scaled('target'),trailing_bps:scaled('trailing'),fixed_stop_balance:scaled('fixed-stop')});if($('risk-calibration').value.trim()!=='')body.calibration_amount=scaled('calibration');
   }else if(action==='resume')body.reset=$('risk-reset').value==='reset';
   else Object.assign(body,{outbox_id:Number($('risk-outbox').value),confirmed:$('risk-confirmed').checked});
   await apiPost('bot-risk',body);await saved(m.account.id);
