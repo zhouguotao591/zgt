@@ -1,5 +1,6 @@
 'use strict';
 const incomeOverlays={trend:true,levels:true,boll:true};
+const incomeEMA={enabled:true,period:20};
 const incomeRSI={enabled:true,period:14};
 const pendingIncomeCharts=new Map();
 let incomeChartSequence=0;
@@ -77,7 +78,7 @@ const orderControls=allowOrderGrouping?`<div class="hb-k-periods" role="group" a
 const periodControls=allowPeriodGrouping?`<div class="hb-k-periods" role="group" aria-label="按开奖期数聚合">${buttons(periodNames)}</div>`:'';
 const note=byPeriod?'从所选范围首期起按开奖期号分组 · 未下单期收益持平 · 末组不足也显示':byOrder?'按结算顺序连续分组 · 末组不足指定笔数也显示':'北京时间聚合 · 无成交时段收益持平';
 const controls=Object.entries({trend:'趋势线',levels:'支撑 / 压力',boll:'BOLL（20，2）'}).map(([key,label])=>`<label style="display:inline-flex;align-items:center;gap:5px;margin-right:14px"><input type="checkbox" data-income-overlay="${key}" ${incomeOverlays[key]?'checked':''} style="width:auto">${label}</label>`).join('');
-const header=`<div class="hb-k-head"><h3>累计净收益K线（U）</h3><div class="hb-k-periods" role="group" aria-label="按时间聚合">${buttons(timeNames)}</div>${orderControls}${periodControls}</div><div role="group" aria-label="K线辅助线">${controls}<label style="display:inline-flex;align-items:center;gap:5px"><input type="checkbox" data-income-rsi ${incomeRSI.enabled?'checked':''} style="width:auto">显示 RSI</label> <label>RSI周期 <input type="number" min="2" max="200" step="1" value="${incomeRSI.period}" data-income-rsi-period aria-label="RSI周期" style="width:76px;display:inline-block"></label></div><p data-income-rsi-info role="status" class="muted"></p><p class="muted">${note} · 红涨绿跌 · 横向滚动查看历史 · 按钮或Ctrl＋滚轮缩放 · 鼠标悬停查看开高低收</p><p class="muted">辅助线按收益值计算。趋势连接近60根内最近两个确认高点或低点；支撑压力随左右滚动，按当前可见区间的最近确认低高点更新，无拐点时取可见区间极值；数值显示在图表下方。BOLL使用20根收盘值及2倍总体标准差，少于20根时暂不显示。RSI使用全部已加载收盘值及Wilder平滑，不随滚动重算；N周期需要N+1根有效K线。横盘初值50；反映收益动能，不是开奖预测。无下注或暂停需结合笔数判断。</p>`;
+const header=`<div class="hb-k-head"><h3>累计净收益K线（U）</h3><div class="hb-k-periods" role="group" aria-label="按时间聚合">${buttons(timeNames)}</div>${orderControls}${periodControls}</div><div role="group" aria-label="K线辅助线">${controls}<label><input type="checkbox" data-income-ema ${incomeEMA.enabled?'checked':''} style="width:auto">EMA</label> <label>EMA周期 <input type="number" min="2" max="200" value="${incomeEMA.period}" data-income-ema-period style="width:76px;display:inline-block"></label><label style="display:inline-flex;align-items:center;gap:5px"><input type="checkbox" data-income-rsi ${incomeRSI.enabled?'checked':''} style="width:auto">显示 RSI</label> <label>RSI周期 <input type="number" min="2" max="200" step="1" value="${incomeRSI.period}" data-income-rsi-period aria-label="RSI周期" style="width:76px;display:inline-block"></label></div><p data-income-rsi-info role="status" class="muted"></p><p class="muted">${note} · 红涨绿跌 · 横向滚动查看历史 · 按钮或Ctrl＋滚轮缩放 · 鼠标悬停查看开高低收</p><p class="muted">辅助线按收益值计算。趋势连接近60根内最近两个确认高点或低点；支撑压力随左右滚动，按当前可见区间的最近确认低高点更新，无拐点时取可见区间极值；数值显示在图表下方。BOLL使用20根收盘值及2倍总体标准差，少于20根时暂不显示。RSI使用全部已加载收盘值及Wilder平滑，不随滚动重算；N周期需要N+1根有效K线。横盘初值50；反映收益动能，不是开奖预测。无下注或暂停需结合笔数判断。</p>`;
 const orderLabel=b=>b.first_order===b.last_order?'第'+b.first_order+'笔':b.first_order+'–'+b.last_order+'笔';
 const hoverTime=b=>byPeriod?`${b.first_draw}—${b.last_draw}期`:byOrder?orderLabel(b)+' · '+beijingTime(b.time)+(b.end_time!==b.time?' 至 '+beijingTime(b.end_time):''):beijingTime(b.time);
 const axisLabel=b=>byPeriod?`${b.first_draw}期`:byOrder?orderLabel(b):beijingTime(b.time).slice(0,candleInterval==='1d'?10:16);
@@ -93,6 +94,10 @@ const overlay=layer('boll',['upper','middle','lower'].map((key,i)=>linePath(indi
 pendingIncomeCharts.set(chartId,root=>{
  const scroller=root.querySelector('.hb-k-scroll');
  const svgChart=scroller.querySelector('svg');let zoom=1;
+ const emaGroup=document.createElementNS('http://www.w3.org/2000/svg','g');emaGroup.style.pointerEvents='none';svgChart.append(emaGroup);
+ const emaToggle=root.querySelector('[data-income-ema]'),emaPeriod=root.querySelector('[data-income-ema-period]');
+ function refreshEMA(){const n=Number(emaPeriod.value);if(!Number.isInteger(n)||n<2||n>200){emaPeriod.setCustomValidity('EMA周期须为2—200整数');emaPeriod.reportValidity();return;}emaPeriod.setCustomValidity('');incomeEMA.period=n;incomeEMA.enabled=emaToggle.checked;const v=window.pc28EMA(bars,n);emaGroup.innerHTML=emaToggle.checked?linePath(v.map((value,index)=>({value,index})).filter(p=>p.value!==null),'#d97706'):'';}
+ emaToggle.onchange=refreshEMA;emaPeriod.onchange=refreshEMA;refreshEMA();
  const rsiGroup=root.querySelector('[data-income-rsi-plot]'),cursor=root.querySelector('[data-income-cursor]'),rsiInfo=root.querySelector('[data-income-rsi-info]');
  const rsiToggle=root.querySelector('[data-income-rsi]'),periodInput=root.querySelector('[data-income-rsi-period]');
  let rsiValues=[],rsiPeriod=incomeRSI.period,selected=null;

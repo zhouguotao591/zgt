@@ -20,3 +20,5 @@ window.pc28RSIPlot = function(values,x,left,right,top=390,bottom=500){
  values.forEach((v,i)=>{if(v==null){flush();return;}points.push(x(i)+','+y(v));});flush();
  return `<rect x="${left}" y="${top}" width="${right-left}" height="${bottom-top}" fill="#faf8ff"/>`+[30,50,70].map(v=>`<line x1="${left}" x2="${right}" y1="${y(v)}" y2="${y(v)}" stroke="${v===50?'#a9a1b7':'#d7cdea'}" stroke-dasharray="4 4"/><text x="${left-8}" y="${y(v)+4}" text-anchor="end" font-size="11" fill="#706280">${v}</text>`).join('')+parts.join('');
 };
+
+window.pc28EMA=function(bars,period=20){if(!Number.isInteger(period)||period<2||period>200)throw Error('EMA周期须为2—200整数');let sum=0,n=0,e=null;return bars.map(b=>{const c=b?.close;if(typeof c!=='number'||!Number.isFinite(c)){sum=n=0;e=null;return null;}if(n<period){sum+=c;n++;if(n<period)return null;e=sum/period;}else e+=2/(period+1)*(c-e);return e;});};
