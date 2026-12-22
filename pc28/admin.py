@@ -25,6 +25,7 @@ def get(service,path,q,user=None):
   return listing(service)
  if path=='ai':return service.ai.admin()
  if path=='ai-research':return service.ai.research.page(q)
+ if path=='dynamic-rotation':return service.dynamic_rotation.page()
  if path=='algorithms':return service.algorithm_hall.page(user['id'],q,admin=True) if 'page' in q else service.algorithm_hall.listing(user['id'],admin=True)
  if path=='algorithm-detail':
   if 'backtest' in q:return service.algorithm_hall.backtest(q.get('id'),q['backtest'],service.cfg['odds'],q.get('interval','1h'),admin=True,cutoff=q.get('cutoff'))
@@ -136,6 +137,7 @@ def post(service,path,body,user,ip):
   return service.robot.account_action(path[len('robot-'):],body,user,ip)
  if path=='ai-train':return service.ai.request_train()
  if path=='ai-research':return service.ai.research.request(body)
+ if path=='dynamic-rotation':return service.dynamic_rotation.request(body)
  if path=='robot-platform-save':
   if body.get('id') and type(body.get('version'))!=int:raise AuthError('请刷新平台配置后再保存',409,'version_conflict')
   return service.robot.save_platform(body,user,ip)

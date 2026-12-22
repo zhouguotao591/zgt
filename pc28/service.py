@@ -35,6 +35,8 @@ class Service:
   self.trend_risk=TrendRisk(self)
   from .ai_analysis import AIAnalysis
   self.ai=AIAnalysis(self)
+  from .dynamic_rotation import DynamicResearch
+  self.dynamic_rotation=DynamicResearch(self)
   from .tools import Tools
   self.tools=Tools(self)
   saved=self.db.query("SELECT value FROM runtime_state WHERE key='draw_timer'");self.draw_timer=DrawTimer(json.loads(saved[0]['value']) if saved else None)
@@ -47,6 +49,7 @@ class Service:
   if duration>=2:self.db.log_job('strategy_signals','slow',{'tick_ms':round(duration*1000)})
  def start(self):
   self.trend_risk.start()
+  self.dynamic_rotation.start()
   self.algorithm_hall.snapshots.start(self.stop)
   self.worker=threading.Thread(target=self._worker,name='pc28-jobs',daemon=True);self.worker.start();self.collect_worker=threading.Thread(target=self._worker,args=(self.collect_q,),name='pc28-collector',daemon=True);self.collect_worker.start();self.scheduler=threading.Thread(target=self._schedule,name='pc28-scheduler',daemon=True);self.scheduler.start();self.robot.start();self.ai.start()
   threading.Thread(target=self.notifications.run,name='pc28-notifications',daemon=True).start()
