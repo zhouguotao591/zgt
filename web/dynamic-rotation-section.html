@@ -1,0 +1,43 @@
+<section id="admin-dynamic-rotation" class="tab">
+  <article class="panel">
+    <div class="panel-head">
+      <h2>AI动态策略研究</h2>
+      <div class="actions">
+        <label><input id="dynamic-rotation-auto" type="checkbox" style="width:auto"> 每100期自动研究</label>
+        <button id="dynamic-rotation-run" type="button">运行滚动回测</button>
+        <button id="dynamic-rotation-release" type="button" class="secondary" hidden>按发布规则回测</button>
+      </div>
+    </div>
+    <p class="muted">六策略独立固定100U模拟。自动研究每100期更新，大小与单双分别使用选出的评估周期及验证规则。固定对照在预热结束时选参一次。</p>
+    <p id="dynamic-rotation-status" role="status" aria-live="polite">正在读取研究状态…</p>
+    <p id="dynamic-rotation-release-note" class="muted" hidden></p>
+    <progress id="dynamic-rotation-progress" value="0" max="100" style="width:100%" hidden></progress>
+  </article>
+  <div id="dynamic-rotation-result" hidden>
+    <article class="panel">
+      <h3>动态参数与固定参数回测对照</h3>
+      <p id="dynamic-rotation-scope" class="scope-note"></p>
+      <p id="dynamic-rotation-validation" class="scope-note"></p>
+      <div id="dynamic-rotation-table" class="table-wrap"></div>
+      <div id="dynamic-rotation-forward" class="table-wrap"></div>
+      <div id="dynamic-rotation-stability" hidden>
+        <h3>长期稳定性专项搜索</h3>
+        <p id="dynamic-rotation-stability-note" class="scope-note"></p>
+        <div id="dynamic-rotation-stability-table" class="table-wrap"></div>
+      </div>
+      <h3>累计模拟净收益</h3>
+      <div style="display:flex;gap:18px;flex-wrap:wrap"><span style="color:#1664c5">● 动态参数</span><span style="color:#c06821">● 固定参数</span></div>
+      <canvas id="dynamic-rotation-chart" role="img" aria-label="动态与固定参数累计净收益走势图" style="width:100%;height:320px;margin-top:12px"></canvas>
+      <h3>六策略固定100U历史基准</h3>
+      <div id="dynamic-rotation-bases" class="table-wrap"></div>
+    </article>
+    <article class="panel">
+      <h3>当前参数与候选参数</h3>
+      <p id="dynamic-rotation-portfolio" class="scope-note"></p>
+      <div id="dynamic-rotation-current" class="formgrid"></div>
+      <h3>最近参数调整记录</h3>
+      <div id="dynamic-rotation-log" class="table-wrap"></div>
+      <p id="dynamic-rotation-note" class="muted"></p>
+    </article>
+  </div>
+</section>

@@ -15,6 +15,7 @@
   {file:multiAccounts?'robot-management.js':'robot.js',ready:()=>!!window.pc28RobotReady&&(!multiAccounts||!!window.pc28RobotAccounts)},
   {file:'trend-risk.js',ready:()=>!!window.pc28TrendRiskReady},
   {file:'ai-admin.js',ready:()=>!!window.pc28AiAdminReady},
+  {file:'dynamic-rotation.js',ready:()=>!!window.pc28DynamicRotationReady},
   {file:'trend-strategy.js',ready:()=>!!window.pc28TrendReady}
  ];
  function banner(message){let box=document.getElementById('admin-load-status');if(!box){box=document.createElement('div');box.id='admin-load-status';box.className='notice warning';box.setAttribute('role','alert');document.querySelector('main').prepend(box);}box.textContent=message;return box;}
