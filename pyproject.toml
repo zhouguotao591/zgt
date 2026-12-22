@@ -7,7 +7,7 @@ name = "pc28-local-research"
 version = "1.0.0"
 description = "Local Keno ingestion, PC28 conversion and paper-trading research"
 requires-python = ">=3.11"
-dependencies = ["cryptography>=44", "qrcode[png]>=8.2,<9"]
+dependencies = ["cryptography>=44", "qrcode[png]>=8.2,<9", "numpy>=1.24,<3"]
 
 [project.optional-dependencies]
 timezone = ["tzdata>=2025.1"]
@@ -17,3 +17,6 @@ pc28 = "pc28.__main__:main"
 
 [tool.setuptools]
 packages = ["pc28"]
+
+[tool.setuptools.package-data]
+pc28 = ["dynamic_rotation_profile.json"]
