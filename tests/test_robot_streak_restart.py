@@ -42,6 +42,7 @@ class RobotStreakRestartTests(unittest.TestCase):
             restored=robot_risk.state(c,bid)
             self.assertEqual((restored['loss_streak'],restored['merged_loss_streak']),(0,0))
             self.assertEqual(restored['net'],-200)
+            self.assertEqual((restored['profit_net'],restored['peak']),(0,0))
             self.add(c,uid,bid,3,102,-100)
             risk=robot_risk.check(c,bid)
             self.assertEqual((risk['loss_streak'],risk['merged_loss_streak']),(1,1))
@@ -50,6 +51,7 @@ class RobotStreakRestartTests(unittest.TestCase):
         self.change(aid,bid,kind,True)
         with self.s.db.tx() as c:
             self.assertEqual(robot_risk.state(c,bid)['loss_streak'],1)
+            self.assertEqual(robot_risk.state(c,bid)['profit_net'],-100)
 
     def test_bot_control_restart(self):self.check_restart('bot-control')
     def test_account_control_restart(self):self.check_restart('account-control')
@@ -109,9 +111,53 @@ class RobotStreakRestartTests(unittest.TestCase):
             c.execute('UPDATE member_orders SET outbox_id=50 WHERE id=3')
             self.assertEqual(robot_risk.state(c,bid)['loss_streak'],0)
             self.assertEqual(robot_risk.state(c,bid)['merged_loss_streak'],0)
+            self.assertEqual(robot_risk.state(c,bid)['profit_net'],0)
             self.add(c,uid,bid,4,103,-100)
             c.execute('UPDATE member_orders SET outbox_id=51 WHERE id=4')
             self.assertEqual(robot_risk.state(c,bid)['loss_streak'],1)
             self.assertEqual(robot_risk.state(c,bid)['merged_loss_streak'],1)
+            self.assertEqual(robot_risk.state(c,bid)['profit_net'],-100)
+
+    def test_reenable_restarts_trailing_profit_without_restoring_cash(self):
+        uid,bid,aid=self.seed()
+        policy={**self.policy,'calibration_amount':70000,'profit_target':1000,
+                'trailing_bps':4000,'max_drawdown':900}
+        with self.s.db.tx() as c:
+            robot_risk.save(c,bid,policy)
+            self.add(c,uid,bid,3,102,2000)
+            self.add(c,uid,bid,4,103,None)
+            risk=robot_risk.check(c,bid)
+            self.assertEqual((risk['peak'],risk['floor'],risk['available']),(2000,1200,71900))
+        self.change(aid,bid,'bot-control',False)
+        self.change(aid,bid,'bot-control',True)
+        with self.s.db.tx() as c:
+            risk=robot_risk.check(c,bid)
+            self.assertEqual((risk['profit_net'],risk['peak'],risk['available']),(0,0,71900))
+            self.assertEqual((risk['risk_capital'],risk['floor']),(70000,-35000))
+            c.execute("UPDATE member_orders SET status='settled',outcome='win',pnl=100 WHERE id=4")
+            entry(c,uid,'settle',200,order_id=4)
+            risk=robot_risk.check(c,bid)
+            self.assertEqual((risk['profit_net'],risk['peak'],risk['available']),(0,0,72100))
+            self.add(c,uid,bid,5,104,1000)
+            risk=robot_risk.check(c,bid)
+            self.assertEqual((risk['profit_net'],risk['peak'],risk['floor']),(1000,1000,600))
+            self.assertIn('止损线',robot_risk.admit(c,bid,[{'id':901,'push_cents':401}]))
+            self.add(c,uid,bid,6,105,-400)
+            self.assertEqual(robot_risk.check(c,bid)['paused'],'触及移动止损线')
+
+    def test_recalibration_restarts_peak_and_excludes_old_stake_return(self):
+        uid,bid,aid=self.seed()
+        with self.s.db.tx() as c:
+            self.add(c,uid,bid,3,102,1500)
+            self.add(c,uid,bid,4,103,None)
+            robot_risk.save(c,bid,{**self.policy,'calibration_amount':60000,'profit_target':100})
+            c.execute("UPDATE member_orders SET status='settled',outcome='win',pnl=100 WHERE id=4")
+            entry(c,uid,'settle',200,order_id=4)
+            risk=robot_risk.check(c,bid)
+            self.assertEqual((risk['profit_net'],risk['peak'],risk['available']),(0,0,60200))
+            self.assertEqual(risk['floor'],-30000)
+            self.add(c,uid,bid,5,104,200)
+            risk=robot_risk.save(c,bid,{**self.policy,'profit_target':100})
+            self.assertEqual((risk['profit_net'],risk['peak'],risk['floor']),(200,200,100))
 
 if __name__=='__main__':unittest.main()

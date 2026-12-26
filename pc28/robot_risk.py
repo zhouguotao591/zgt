@@ -36,6 +36,8 @@ def migrate(c):
         ('profit_pause_amount', 'INTEGER NOT NULL DEFAULT 0'),
         ('profit_pause_draws', 'INTEGER NOT NULL DEFAULT 0'),
         ('profit_pause_baseline', 'INTEGER NOT NULL DEFAULT 0'),
+        ('profit_order_baseline', 'INTEGER NOT NULL DEFAULT 0'),
+        ('profit_outbox_baseline', 'INTEGER NOT NULL DEFAULT 0'),
     ):
         if name not in fields:
             c.execute(f'ALTER TABLE robot_risk ADD COLUMN {name} {definition}')
@@ -106,15 +108,21 @@ def state(c, bot_id):
     calibrated = rule['calibration_amount'] is not None
     risk_capital = rule['calibration_amount'] if calibrated else rule['capital']
     ledger_start = rule['calibration_baseline'] if calibrated else rule['baseline']
-    net = peak = 0
+    net = profit_net = peak = 0
     for row in c.execute("""SELECT CASE WHEN o.outcome='execution_rejected' THEN 0 WHEN ? AND EXISTS(
         SELECT 1 FROM robot_calibration_orders s WHERE s.bot_id=o.bot_id AND s.outbox_id=o.outbox_id)
-        THEN l.amount ELSE o.pnl END FROM member_orders o
+        THEN l.amount ELSE o.pnl END, o.id, o.outbox_id FROM member_orders o
         JOIN member_cash_ledger l ON l.order_id=o.id AND l.kind='settle'
         WHERE o.bot_id=? AND o.status IN ('settled','void') AND l.id>? ORDER BY l.id""",
         (calibrated, bot_id, ledger_start)):
         net += row[0]
-        peak = max(peak, net)
+        # A late settlement still changes available funds, but belongs to its original run.
+        if row['id'] <= rule['profit_order_baseline']:
+            continue
+        if row['outbox_id'] is not None and row['outbox_id'] <= rule['profit_outbox_baseline']:
+            continue
+        profit_net += row[0]
+        peak = max(peak, profit_net)
     pending = c.execute("SELECT COALESCE(SUM(stake),0) FROM member_orders WHERE bot_id=? AND status IN ('pending','awaiting_result')",
                         (bot_id,)).fetchone()[0]
     held = c.execute('SELECT COALESCE(SUM(stake),0) FROM robot_risk_holds WHERE bot_id=?', (bot_id,)).fetchone()[0]
@@ -129,7 +137,8 @@ def state(c, bot_id):
     limit = rule['loss_limit']
     if rule['loss_mode'] == 'percent':
         limit = risk_capital * limit // 10000
-    floor = -min(limit, risk_capital // 2)
+    initial_floor = -min(limit, risk_capital // 2)
+    floor = initial_floor
     if peak >= rule['profit_target']:
         floor = max(floor, peak - peak * rule['trailing_bps'] // 10000)
     funds = risk_capital + net
@@ -149,7 +158,7 @@ def state(c, bot_id):
         elif order['outcome']=='loss':losses+=1;wins=0
         last_draw=order['target_draw'];last_order=order['id']
     merged_losses,merged_last=merged_streak(c,bot_id,rule['merged_baseline_draw'])
-    return {**dict(rule), 'merged_loss_streak':merged_losses,'merged_last_draw':merged_last, 'net': net, 'peak': peak, 'floor': floor,'daily_net':daily,'session_net':session_net,
+    return {**dict(rule), 'merged_loss_streak':merged_losses,'merged_last_draw':merged_last, 'net': net, 'profit_net':profit_net, 'peak': peak, 'floor': floor,'initial_floor':initial_floor,'daily_net':daily,'session_net':session_net,
             'win_streak':wins,'loss_streak':losses,'last_draw':last_draw,'last_order':last_order,
             'risk_capital': risk_capital, 'funds': funds, 'available': funds-risk_pending-risk_held,
             'risk_pending': risk_pending, 'risk_held': risk_held,
@@ -169,11 +178,11 @@ def check(c, bot_id):
                   else f"可用金额 {risk['available']/100:.2f} U 低于固定止损金额 {risk['fixed_stop_balance']/100:.2f} U"
                   if risk['fixed_stop_balance'] > 0 and risk['available'] < risk['fixed_stop_balance']
                   else '触及配资50%强制止损线' if risk['net'] <= -(risk['risk_capital'] // 2)
-                  else '触及移动止损线' if risk['net'] <= risk['floor'] and risk['peak'] >= risk['profit_target']
-                  else '触及固定止损线' if risk['net'] <= risk['floor']
+                  else '触及移动止损线' if risk['profit_net'] <= risk['floor'] and risk['peak'] >= risk['profit_target']
+                  else '触及固定止损线' if risk['net'] <= risk['initial_floor']
                   else '触及机器人单日最大亏损' if risk['daily_loss_limit'] and risk['daily_net']<=-risk['daily_loss_limit']
                   else '触及机器人单次最大亏损' if risk['session_loss_limit'] and risk['session_net']<=-risk['session_loss_limit']
-                  else '触及机器人最大回撤' if risk['max_drawdown'] and risk['peak']-risk['net']>=risk['max_drawdown']
+                  else '触及机器人最大回撤' if risk['max_drawdown'] and risk['peak']-risk['profit_net']>=risk['max_drawdown']
                   else '')
         if not reason and ((risk['win_limit'] and risk['win_streak']>=risk['win_limit']) or (risk['loss_streak_limit'] and risk['loss_streak']>=risk['loss_streak_limit'])):
             reason='机器人连续盈亏暂停';until=risk['last_draw']+risk['pause_draws']
@@ -242,6 +251,22 @@ def calibrate(c, bot_id, available):
     c.execute('UPDATE robot_risk SET calibration_amount=?,calibration_pending=?,calibration_baseline=?,calibrated_at=? WHERE bot_id=?',
               (available, pending, baseline(c), utcnow(), bot_id))
     c.execute('UPDATE robot_risk SET profit_pause_baseline=0 WHERE bot_id=?',(bot_id,))
+    reset_profit(c, bot_id)
+
+
+def reset_profit(c, bot_id):
+    """Anchor profit and drawdown to new orders without changing the cash ledger."""
+    c.execute('''UPDATE robot_risk SET
+        profit_order_baseline=(SELECT COALESCE(MAX(id),0) FROM member_orders WHERE bot_id=?),
+        profit_outbox_baseline=(SELECT COALESCE(MAX(id),0) FROM robot_outbox WHERE bot_id=?)
+        WHERE bot_id=?''', (bot_id, bot_id, bot_id))
+
+
+def below_stop(risk, exposure, *, inclusive=False):
+    remaining = risk['net'] - risk['initial_floor']
+    if risk['peak'] >= risk['profit_target']:
+        remaining = min(remaining, risk['profit_net'] - risk['floor'])
+    return exposure >= remaining if inclusive else exposure > remaining
 
 
 def admit(c, bot_id, members):
@@ -268,12 +293,12 @@ def admit(c, bot_id, members):
     if risk['max_stake'] and any(row['push_cents']>risk['max_stake'] for row in members):return '本批订单超过机器人单笔金额上限'
     exposure=risk['risk_pending']+risk['risk_held']+extra
     if risk['daily_loss_limit'] and risk['daily_net']-exposure < -risk['daily_loss_limit']:return '本批订单可能突破机器人单日亏损预算'
-    if risk['max_drawdown'] and risk['peak']-risk['net']+exposure>risk['max_drawdown']:return '本批订单可能突破机器人回撤预算'
+    if risk['max_drawdown'] and risk['peak']-risk['profit_net']+exposure>risk['max_drawdown']:return '本批订单可能突破机器人回撤预算'
     if risk['available'] <= 0 or risk['available'] < extra:
         return '机器人可用金额不足，停止下单'
     if risk['fixed_stop_balance'] > 0 and risk['available'] - extra < risk['fixed_stop_balance']:
         return '本批订单可能突破固定余额止损线'
-    if risk['net'] - risk['risk_pending'] - risk['risk_held'] - extra < risk['floor']:
+    if below_stop(risk, exposure):
         return '本批订单可能突破机器人止损线'
     c.executemany('INSERT OR IGNORE INTO robot_risk_holds VALUES(?,?,?)',
                   ((row['id'], bot_id, row['push_cents']) for row in members))
@@ -328,7 +353,7 @@ def resume(c, bot_id, reset):
         c.execute('UPDATE robot_risk SET profit_pause_baseline=0 WHERE bot_id=?',(bot_id,))
     if risk['fixed_stop_balance'] > 0 and risk['available'] < risk['fixed_stop_balance']:
         raise ValueError('可用金额仍低于固定止损金额，请先校准实际资金或调整止损金额')
-    if risk['net'] - risk['risk_pending'] - risk['risk_held'] <= risk['floor']:
+    if below_stop(risk, risk['risk_pending'] + risk['risk_held'], inclusive=True):
         raise ValueError('仍处于止损线，请等待结算或选择重新计算盈亏')
     reset_streaks(c,bot_id)
     c.execute("UPDATE robot_risk SET paused='',pause_until_draw=0 WHERE bot_id=?", (bot_id,))

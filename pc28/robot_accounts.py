@@ -91,7 +91,9 @@ class Accounts:
    if (a['platform_id'],a['user_id'],a['external_account_id'])!=(b['platform_id'],b['user_id'],b['account_id']):raise ValueError('已有绑定的会员、平台及外部账号不可改投，请新增账号')
    aid=a['id'];bid=mapping['bot_id']
    old_bot=c.execute('SELECT enabled FROM robot_bots WHERE id=?',(bid,)).fetchone()
-   if not migration and b['enabled'] and (not old_bot['enabled'] or not a['enabled']):robot_risk.reset_streaks(c,bid)
+   if not migration and b['enabled'] and (not old_bot['enabled'] or not a['enabled']):
+    robot_risk.reset_streaks(c,bid)
+    robot_risk.reset_profit(c,bid)
    c.execute('UPDATE robot_bots SET enabled=?,signal_type=?,version=version+1,updated=? WHERE id=?',(b['enabled'],b['signal_type'],now,bid))
    c.execute('UPDATE robot_accounts SET version=version+1,updated=? WHERE id=?',(now,aid))
    if c.execute('SELECT COUNT(*) FROM robot_bots WHERE account_id=? AND deleted=0',(aid,)).fetchone()[0]==1:c.execute('UPDATE robot_accounts SET enabled=? WHERE id=?',(b['enabled'],aid))
@@ -135,9 +137,12 @@ class Accounts:
  def _snapshot(self,c,key):
   a=c.execute('SELECT * FROM robot_accounts WHERE id=?',(key,)).fetchone()
   return {'account':dict(a) if a else None,'bots':[dict(r) for r in c.execute('SELECT * FROM robot_bots WHERE account_id=? ORDER BY id',(key,))],'subscriptions':[dict(r) for r in c.execute('SELECT * FROM robot_subscriptions WHERE account_id=? ORDER BY id',(key,))]}
- def _materialize(self,c,aid):
+ def _materialize(self,c,aid,before):
   a=self._account(c,aid);now=utcnow()
+  enabled_before={b['id'] for b in before['bots'] if b['enabled'] and not b['deleted']} if before and before['account']['enabled'] else set()
   for bot in c.execute('SELECT * FROM robot_bots WHERE account_id=? AND deleted=0',(aid,)).fetchall():
+   if a['enabled'] and bot['enabled'] and bot['id'] not in enabled_before:
+    robot_risk.reset_profit(c,bot['id'])
    subs=c.execute('SELECT * FROM robot_subscriptions WHERE account_id=? AND bot_id=? AND enabled=1 ORDER BY strategy_id',(aid,bot['id'])).fetchall();ids=[s['strategy_id'] for s in subs];amounts={s['strategy_id']:({'mode':'plan','plan_id':s['money_plan_id']} if s['amount_mode']=='plan' else {'mode':'fixed','cents':s['fixed_cents']} if s['amount_mode']=='fixed' else {'mode':'ratio','ratio_units':s['ratio_units']}) for s in subs};enabled=int(a['enabled'] and bot['enabled'] and bool(ids));old=c.execute('SELECT * FROM robot_bindings WHERE id=?',(bot['binding_id'],)).fetchone() if bot['binding_id'] else None
    if old and not old['deleted'] and (old['signal_type'],old['enabled'],json.loads(old['strategy_ids']),json.loads(old['strategy_amounts']))==(bot['signal_type'],enabled,ids,amounts):continue
    if old and enabled and (not old['enabled'] or old['deleted']):robot_risk.reset_streaks(c,bot['id'])
@@ -305,7 +310,7 @@ class Accounts:
     bids=[self._bot(c,key,v) for v in bots];c.execute('UPDATE robot_accounts SET default_bot_id=? WHERE id=?',(bids[0],key));a=self._account(c,key)
     self._subscriptions(c,a,body.get('subscriptions',[]),bids)
     if not c.execute('SELECT 1 FROM robot_subscriptions WHERE account_id=? AND enabled=1',(key,)).fetchone():raise ValueError('新增账号至少订阅一个策略')
-   self._materialize(c,key);self._audit(c,user,'robot_account_save',key,ip,{'before':before,'after':self._snapshot(c,key),'copy_from':body.get('copy_from')})
+   self._materialize(c,key,before);self._audit(c,user,'robot_account_save',key,ip,{'before':before,'after':self._snapshot(c,key),'copy_from':body.get('copy_from')})
   return {'ok':True,'id':key}
  def account_action(self,kind,body,user,ip):
   key=integer(body.get('id'),'账号ID')
@@ -332,7 +337,7 @@ class Accounts:
     c.execute('UPDATE robot_accounts SET enabled=0,deleted=1 WHERE id=?',(key,));bindings=[r[0] for r in c.execute('SELECT binding_id FROM robot_bots WHERE account_id=?',(key,))];self._cancel(c,bindings,'下单账号已归档');c.execute('UPDATE robot_bindings SET enabled=0,deleted=1 WHERE id IN (SELECT binding_id FROM robot_bots WHERE account_id=?)',(key,))
    else:raise ValueError('未知账号操作')
    c.execute('UPDATE robot_accounts SET version=version+1,updated=? WHERE id=?',(now,key))
-   if kind!='account-delete':self._materialize(c,key)
+   if kind!='account-delete':self._materialize(c,key,before)
    self._audit(c,user,'robot_'+kind.replace('-','_'),key,ip,{'before':before,'after':self._snapshot(c,key),'sending_not_recalled':True})
   return {'ok':True,'id':key}
  def account_bulk(self,body,user,ip):

@@ -74,7 +74,7 @@ window.pc28RobotReady=true;
  }
  function riskSummary(r){
   if(!r)return '<p class="muted">尚未配置配资风控</p>';
-  return '<p class="muted">配资 '+money(r.capital)+' · 已结算净盈亏 '+money(r.net)+' · 盈利峰值 '+money(r.peak)+
+  return '<p class="muted">配资 '+money(r.capital)+' · 资金净变动 '+money(r.net)+' · 本轮净盈亏 '+money(r.profit_net??r.net)+' · 本轮盈利峰值 '+money(r.peak)+' · 本轮回撤 '+money(r.peak-(r.profit_net??r.net))+
    ' · 当前可用 '+money(r.available??(r.capital+r.net-r.pending-r.held))+' · 固定止损金额 '+(r.fixed_stop_balance?money(r.fixed_stop_balance):'未启用')+(r.calibration_amount!=null?' · 最近校准可用 '+money(r.calibration_amount)+'（'+E(beijingTime(r.calibrated_at))+'）':'')+' · 合并连亏 '+(r.merged_loss_streak||0)+' / '+(r.merged_loss_limit||'未启用')+' · 盈亏止损线 '+money(r.floor)+' · 在途 '+money(r.pending+r.held)+(r.calibration_amount!=null?' · 校准后新增占用 '+money((r.risk_pending??r.pending)+(r.risk_held??r.held)):'')+(r.paused?' · 风控暂停 '+E(r.paused):'')+
    (r.uncertain?' · 待核对 '+r.uncertain+' 笔（已暂停金额推进，请核对接收端任务）':'')+'</p>';
  }
@@ -126,6 +126,7 @@ window.pc28RobotReady=true;
     number('limit','最大亏损比例或金额',r?r.loss_limit/100:'')+
     number('target','启用移动止损的盈利目标（U）',r?r.profit_target/100:'')+
     number('trailing','从盈利峰值允许回吐（%）',r?r.trailing_bps/100:50,50)+'</div>'+
+    '<p class="muted">重新启用机器人或账号、校准可用金额后，本轮盈亏、盈利峰值和回撤从0计算。此前订单结算仍更新余额。盈利目标按固定金额设置，达到目标后按本轮峰值计算回吐。初始止损继续按资金净变动检查。</p>'+
     '<h4>执行预算与暂停（限制项填0代表不限）</h4><div class="ra-form-grid">'+
     number('daily-loss','单日最大亏损（U）',r?.daily_loss_limit/100||0,'','0')+
     number('session-loss','单次最大亏损（U，0不限）',r?.session_loss_limit/100||0,'','0')+
