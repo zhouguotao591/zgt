@@ -185,11 +185,11 @@ def check(c, bot_id):
         if reason:
             c.execute('UPDATE robot_risk SET paused=? WHERE bot_id=?', (reason, bot_id))
             risk['paused'] = reason
-        if not reason and risk['profit_pause_amount'] and risk['profit_pause_draws'] and risk['net']-risk['profit_pause_baseline']>=risk['profit_pause_amount']:
+        if not reason and risk['profit_pause_amount'] and risk['profit_pause_draws'] and risk['session_net']-risk['profit_pause_baseline']>=risk['profit_pause_amount']:
             latest=c.execute('SELECT COALESCE(MAX(id),0) FROM draws').fetchone()[0]
             until=latest+risk['profit_pause_draws']
-            c.execute("UPDATE robot_risk SET paused='机器人盈利金额达标暂停',pause_until_draw=?,profit_pause_baseline=? WHERE bot_id=?",(until,risk['net'],bot_id))
-            risk.update(paused='机器人盈利金额达标暂停',pause_until_draw=until,profit_pause_baseline=risk['net'])
+            c.execute("UPDATE robot_risk SET paused='机器人盈利金额达标暂停',pause_until_draw=?,profit_pause_baseline=? WHERE bot_id=?",(until,risk['session_net'],bot_id))
+            risk.update(paused='机器人盈利金额达标暂停',pause_until_draw=until,profit_pause_baseline=risk['session_net'])
     return risk
 
 
@@ -296,6 +296,7 @@ def start_run(c,bot_id,limit):
 def reset_streaks(c, bot_id):
     """Start a new streak window without changing money or settling old orders."""
     c.execute('''UPDATE robot_risk SET
+        profit_pause_baseline=0,
         streak_baseline=MAX(streak_baseline,(SELECT COALESCE(MAX(id),0) FROM member_orders WHERE bot_id=?)),
         streak_outbox_baseline=MAX(streak_outbox_baseline,(SELECT COALESCE(MAX(id),0) FROM robot_outbox WHERE bot_id=?)),
         merged_baseline_draw=MAX(merged_baseline_draw,
