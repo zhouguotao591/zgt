@@ -1,4 +1,34 @@
 <section id="admin-dynamic-rotation" class="tab">
+  <article class="panel" id="dynamic-rotation-watch">
+    <div class="panel-head">
+      <h2>AI 动态策略 · 进出场观察</h2>
+      <div class="actions">
+        <label>模拟方案 <select id="dynamic-rotation-watch-mode">
+          <option value="best">扩池最优组合</option>
+          <option value="release">发布版</option>
+        </select></label>
+        <label>开始时间（北京时间） <input type="datetime-local" id="dynamic-rotation-start" step="60"></label>
+        <button id="dynamic-rotation-apply-start" type="button">应用起点</button>
+        <button id="dynamic-rotation-refresh-watch" type="button" class="secondary">刷新</button>
+      </div>
+    </div>
+    <p id="dynamic-rotation-watch-status" class="scope-note" role="status">正在读取最新开奖…</p>
+    <div id="dynamic-rotation-watch-data" hidden>
+      <div class="rotation-summary" id="dynamic-rotation-watch-summary"></div>
+      <p class="muted" id="dynamic-rotation-watch-rule"></p>
+      <div class="rotation-cards" id="dynamic-rotation-watch-cards"></div>
+      <p class="muted">单策略金额按每期独立模拟计算，组合只累计入选的订单。突破和支撑为最近 12 根收盘 K 线的参考位。实际进出场由信号和风控决定，触发后显示对应金额。</p>
+      <div class="actions">
+        <label>收益曲线 <select id="dynamic-rotation-watch-focus">
+          <option value="portfolio">AI 组合总收益</option>
+          <option>大</option><option>小</option><option>大小跟随</option>
+          <option>单</option><option>双</option><option>单双跟随</option>
+        </select></label>
+        <span class="muted" id="dynamic-rotation-watch-caption"></span>
+      </div>
+      <div id="dynamic-rotation-watch-chart"></div>
+    </div>
+  </article>
   <article class="panel">
     <div class="panel-head">
       <h2>AI动态策略研究</h2>
@@ -6,12 +36,50 @@
         <label><input id="dynamic-rotation-auto" type="checkbox" style="width:auto"> 每100期自动研究</label>
         <button id="dynamic-rotation-run" type="button">运行滚动回测</button>
         <button id="dynamic-rotation-release" type="button" class="secondary" hidden>按发布规则回测</button>
+        <button id="dynamic-rotation-dual" type="button" class="secondary" hidden>运行 4小时 / 1小时联动回测</button>
+        <button id="dynamic-rotation-patterns" type="button" class="secondary" hidden>运行 K 线形态回测</button>
       </div>
     </div>
     <p class="muted">六策略独立固定100U模拟。自动研究每100期更新，大小与单双分别使用选出的评估周期及验证规则。固定对照在预热结束时选参一次。</p>
     <p id="dynamic-rotation-status" role="status" aria-live="polite">正在读取研究状态…</p>
     <p id="dynamic-rotation-release-note" class="muted" hidden></p>
     <progress id="dynamic-rotation-progress" value="0" max="100" style="width:100%" hidden></progress>
+  </article>
+  <article class="panel" id="dynamic-rotation-pattern-panel" hidden>
+    <h3>K 线形态与策略轮换</h3>
+    <p id="dynamic-rotation-pattern-note" class="scope-note"></p>
+    <div class="actions">
+      <label>回测区间 <select id="dynamic-rotation-pattern-range"></select></label>
+      <label>结果 <select id="dynamic-rotation-pattern-view">
+        <option value="filters">发布版形态过滤与切换</option>
+        <option value="portfolio">组合对照</option>
+        <option value="strategies">轮换中各策略表现</option>
+        <option value="independent">六策略独立测试</option>
+      </select></label>
+    </div>
+    <p id="dynamic-rotation-filter-note" class="scope-note" hidden></p>
+    <div class="table-wrap" id="dynamic-rotation-pattern-table"></div>
+    <details id="dynamic-rotation-filter-rules" hidden>
+      <summary>查看各方案的进出场和切换参数</summary>
+      <div class="table-wrap" id="dynamic-rotation-filter-table"></div>
+    </details>
+    <details>
+      <summary>最近形态进出场记录（组合风控前）</summary>
+      <div class="table-wrap" id="dynamic-rotation-pattern-log"></div>
+    </details>
+  </article>
+  <article class="panel" id="dynamic-rotation-comparison" hidden>
+    <h3>双周期进出场与策略切换</h3>
+    <p class="scope-note" id="dynamic-rotation-dual-note"></p>
+    <div class="actions">
+      <label>回测区间 <select id="dynamic-rotation-range"></select></label>
+      <label>结果 <select id="dynamic-rotation-view">
+        <option value="portfolio">组合对照</option>
+        <option value="strategies">轮换中各策略表现</option>
+        <option value="independent">六策略独立测试（固定20期）</option>
+      </select></label>
+    </div>
+    <div class="table-wrap" id="dynamic-rotation-dual-table"></div>
   </article>
   <div id="dynamic-rotation-result" hidden>
     <article class="panel">

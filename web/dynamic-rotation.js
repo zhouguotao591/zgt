@@ -6,6 +6,14 @@
   const el=id=>document.getElementById('dynamic-rotation-'+id);
   const endpoint='/api/admin/dynamic-rotation';
   let busy=false, report=null, timer=null;
+  let comparison=null, patternReport=null;
+  const patternNames={base:'发布版',fixed:'固定形态',ai:'AI（至少6例）',ai_conservative:'AI（至少12例）'};
+  const filterNames={base:'发布版',selected:'训练入选',entry:'只过滤进场',exit:'只提前退出',
+    both:'进出场联动',switch:'联动与切换',mixed:'分维度组合',retrospective:'全区间事后对照',
+    anchor_a:'原方案 A · 10期切换',anchor_b:'原方案 B · 1小时过滤',
+    refined:'扩池训练入选',historical:'扩池事后最优'};
+  const cycleNames={base:'发布版',strict:'双周期确认',weight10:'4小时±10分',weight25:'4小时±25分',
+    fallback10:'±10分·缺期回退',fallback25:'±25分·缺期回退'};
   const parameters={period:'K线期数',lookback:'支撑压力窗口',fast:'EMA快线',middle:'EMA中线',slow:'EMA慢线',
     rsi_period:'RSI周期',entry_mode:'进场模式',hour_filter:'小时趋势条件',rsi_min:'RSI下限',rsi_max:'RSI上限',
     exit_rsi:'退出RSI',stop_atr:'ATR退出倍数',entry_score:'进场评分',exit_score:'出场评分',
@@ -135,6 +143,210 @@
     table('dynamic-rotation-stability-table',[['区间','scope'],['方案','name'],['笔数','orders'],['命中率',x=>pctValue(x.win_rate)],
       ['净收益U',x=>cash(x.net)],['最大回撤U',x=>num(x.max_drawdown)]],rows);
   }
+  function renderComparison(data){
+    el('comparison').hidden=!data;
+    if(!data)return;
+    const range=el('range');
+    if(comparison?.created!==data.created){
+      comparison=data;
+      range.replaceChildren();
+      for(const [key,info] of Object.entries(data.ranges)){
+        const label=key==='overall'?'长期':key==='forward'?'发布版锁定后':'最近'+key+'期';
+        range.add(new Option(label+' · '+num(info.draws)+'期',key));
+      }
+      range.value='overall';
+    }
+    const label=item=>item.modes.map(m=>cycleNames[m]).join(' / ');
+    const best=data.combinations[data.selected];
+    const scope=data.ranges[range.value];
+    el('dual-note').textContent='固定每笔100U · 截至 '+data.cutoff+' 期 · '+Object.keys(data.combinations).length+
+      '组组合，顺序为大小 / 单双。筛选截止 '+data.fit_cutoff+' 期，留出最近10000期对照。筛选结果 '+label(best)+
+      '。发布版锁定于 '+data.release_cutoff+' 期。所选区间4小时指标就绪 '+num(scope.ready)+' / '+num(scope.draws)+
+      ' 期。缺期回退方案在4小时指标不足时沿用原信号，其余双周期方案暂停。';
+    const rows=[];
+    const view=el('view').value;
+    if(view==='independent'){
+      for(const [key,mode] of Object.entries(data.independent||{})){
+        for(const [strategy,metric] of Object.entries(mode[range.value])){
+          rows.push({name:key==='base'?'固定20期对照':cycleNames[key],strategy,...metric});
+        }
+      }
+    }else{
+      for(const [key,item] of Object.entries(data.combinations)){
+        const metric=item.windows[range.value];
+        const name=label(item)+(key===data.selected?'（筛选结果）':item.qualified===false?'（筛选笔数不足）':'');
+        if(view==='portfolio')rows.push({name,...metric});
+        else if(key===data.selected||item.modes[0]===item.modes[1]){
+          for(const [strategy,value] of Object.entries(metric.strategies)){
+            rows.push({name,strategy,...value});
+          }
+        }
+      }
+    }
+    const columns=[['方案','name']];
+    if(view!=='portfolio')columns.push(['策略','strategy']);
+    table('dynamic-rotation-dual-table',[...columns,['模拟笔数','orders'],['命中率',x=>pctValue(x.win_rate)],
+      ['净收益U',x=>cash(x.net)],['投入回报率',x=>pctValue(x.roi)],['最大回撤U',x=>num(x.max_drawdown)]],rows);
+  }
+  el('range').onchange=el('view').onchange=()=>renderComparison(comparison);
+  function renderPatterns(data){
+    el('pattern-panel').hidden=!data;
+    if(!data)return;
+    const range=el('pattern-range'), view=el('pattern-view').value;
+    if(patternReport?.created!==data.created){
+      patternReport=data;
+      range.replaceChildren();
+      for(const [key,info] of Object.entries(data.ranges)){
+        const title=key==='overall'?'长期':key==='forward'?'发布版锁定后':'最近'+key+'期';
+        range.add(new Option(title+' · '+num(info.draws)+'期',key));
+      }
+      range.value='overall';
+      const records=Object.entries(data.events).flatMap(([mode,events])=>
+        events.map(event=>({...event,mode:patternNames[mode]}))).sort((a,b)=>b.draw-a.draw);
+      table('dynamic-rotation-pattern-log',[['期号','draw'],['方案','mode'],['策略','strategy'],['动作','action'],
+        ['形态或原因','reason'],['周期',r=>r.interval==='1h'?'1小时':r.interval?'20期':'—'],
+        ['评分',r=>r.score??'—'],['历史样本',r=>r.samples||'—'],['持有上限（期）',r=>r.duration??'—']],records);
+    }
+    const name=key=>data.combinations[key].modes.map(m=>patternNames[m]).join(' / ');
+    el('pattern-note').textContent='固定每笔100U · 截至 '+data.cutoff+' 期 · 大小 / 单双分别选择。'+
+      '训练截止 '+data.fit_cutoff+' 期，留出最近10000期对照。训练入选 '+name(data.selected)+
+      '，验证后建议保留 '+name(data.recommended)+'。AI 按过去10000期内已结算的同类形态选择5、10或20期持有上限。';
+    const rows=[];
+    const showFilters=view==='filters' && data.filters;
+    el('filter-note').hidden=el('filter-rules').hidden=!showFilters;
+    if(showFilters){
+      const f=data.filters;
+      const extra=f.refinement;
+      el('filter-note').textContent='基础回放 '+num(f.tested)+' 组。'+(extra?'围绕原方案 A、B 扩展 '+num(extra.pool)+
+        ' 组分维度参数，交叉回放 '+num(extra.tested)+' 组，其中 '+num(extra.training_pairs)+' 组参与训练筛选。':'')+
+        '训练只用截止期之前的数据。事后最优使用全部区间排名，需用新增开奖验证。样本不足时沿用原信号。';
+      const rules=[];
+      for(const [key,item] of Object.entries(f.results)){
+        rows.push({name:filterNames[key],...item.windows[range.value]});
+        item.rules.forEach((rule,i)=>rules.push({name:filterNames[key],axis:i?'单双':'大小',...rule}));
+      }
+      table('dynamic-rotation-filter-table',[['方案','name'],['维度','axis'],
+        ['周期',r=>r.interval||'发布版'],['样本来源',r=>r.source==='release'?'发布版订单':r.source?'影子收益':'—'],
+        ['历史窗口',r=>r.history??'—'],['观察期',r=>r.horizon||'逐笔'],['最少样本',r=>r.minimum??'—'],
+        ['进场下限',r=>r.entry??'关闭'],['退出下限',r=>r.exit??'关闭'],['连续转弱',r=>r.persistence>1?r.persistence:'—'],
+        ['切换分差',r=>r.margin||'关闭'],['确认根数',r=>r.margin?r.confirm:'—'],
+        ['止损U',r=>r.stop_loss||'关闭'],['持有上限（期）',r=>r.max_hold||'关闭']],rules);
+    }else if(view==='independent'){
+      for(const [mode,windows] of Object.entries(data.independent)){
+        for(const [strategy,metric] of Object.entries(windows[range.value])){
+          rows.push({name:patternNames[mode],strategy,...metric});
+        }
+      }
+    }else{
+      for(const [key,item] of Object.entries(data.combinations)){
+        const label=name(key)+(key===data.selected?'（训练入选）':item.qualified?'':'（训练笔数不足）');
+        const metric=item.windows[range.value];
+        if(view==='portfolio')rows.push({name:label,...metric});
+        else for(const [strategy,value] of Object.entries(metric.strategies)){
+          rows.push({name:label,strategy,...value});
+        }
+      }
+    }
+    const columns=[['方案','name']];
+    if(view==='strategies'||view==='independent')columns.push(['策略','strategy']);
+    table('dynamic-rotation-pattern-table',[...columns,['模拟笔数','orders'],['命中率',x=>pctValue(x.win_rate)],
+      ['净收益U',x=>cash(x.net)],['投入回报率',x=>pctValue(x.roi)],['最大回撤U',x=>num(x.max_drawdown)]],rows);
+  }
+  el('pattern-range').onchange=el('pattern-view').onchange=()=>renderPatterns(patternReport);
+  const watchStart=el('start'), watchFocus=el('watch-focus'), watchMode=el('watch-mode');
+  const startKey='pc28.dynamicRotation.start';
+  let start=localStorage.getItem(startKey)||beijingTime(Date.now()).slice(0,10)+'T00:00';
+  let watchInterval='1h', watchId=0, lastWatch=null;
+  watchStart.value=start;
+  const amount=v=>v==null?'—':(v>0?'+':'')+num(v)+' U';
+  const periodName=k=>k==='1h'?'1小时':'5期';
+  function renderWatch(data){
+    el('watch-data').hidden=false;
+    el('watch-status').textContent='起点 '+beijingTime(data.start)+' · 首期 '+data.first+' · 截至 '+data.last+
+      ' 期 '+beijingTime(data.latest)+' · '+(data.pause||'下一期 '+data.next+' · '+beijingTime(data.planned));
+    const metrics=data.overall;
+    el('watch-rule').textContent=(data.mode==='best'?'扩池最优组合 · 3524114 期锁定。大小用 1 小时形态过滤，单双用 5 期形态过滤和切换。':'发布版 · 3520039 期锁定。按动态选参和组合风控回放。')+
+      ' 每笔 100U，起点只重置收益，保留之前的策略状态。';
+    const summary=[['大小 · 下一期',data.axes[0].join('、')||'暂不进场'],
+      ['单双 · 下一期',data.axes[1].join('、')||'暂不进场'],['组合净收益',amount(metrics.net)]];
+    el('watch-summary').innerHTML=summary.map(([label,value])=>'<div><small>'+esc(label)+'</small><strong>'+
+      esc(value)+'</strong></div>').join('');
+    const row=(label,value)=>'<span class="watch-row"><span>'+esc(label)+'</span><b>'+esc(value)+'</b></span>';
+    el('watch-cards').innerHTML=data.cards.map(card=>{
+      const l=card.levels;
+      const tone=['推荐进场','模拟持有'].includes(card.status)?'active':['暂停','退出'].includes(card.status)?'off':'';
+      const info=(card.entry!=null?row(card.exit_amount==null?'模拟进场':'上次进场',amount(card.entry)):'')+
+        (card.exit_amount!=null?row('最近退出',amount(card.exit_amount)):'')+
+        (l?row('突破参考 ≥',amount(l.breakout))+row('支撑失守 <',amount(l.support)):'')+
+        (l?.risk_level!=null&&card.weak!=null?row('转弱回撤参考 ≤',amount(l.risk_level)):'');
+      return '<button type="button" data-watch-name="'+esc(card.name)+'" aria-pressed="'+(data.focus===card.name)+'">'+
+        '<span class="watch-title"><b>'+esc(card.name)+'</b><span class="watch-status '+tone+'">'+esc(card.status)+'</span></span>'+
+        row('当前净收益',amount(card.current))+
+        (l?row(periodName(card.interval)+'已收盘',amount(l.closed)):'')+
+        '<span class="watch-info">'+esc(card.pattern)+' · '+esc(card.reason)+'</span>'+info+
+        (data.mode==='best'?row('评分 / 进场下限', (card.score==null?'样本不足':num(card.score))+' / '+card.entry_score)+
+        row('退出门槛', '低于 '+card.exit_score+' 分且转弱或连续两根'):'')+'</button>';
+    }).join('');
+    const selected=data.cards.find(c=>c.name===data.focus);
+    el('watch-caption').textContent=selected?'单策略独立模拟 · 进出标记来自 AI 组合选择':
+      '组合实际模拟 '+num(metrics.orders)+' 笔 · 命中率 '+pctValue(metrics.win_rate)+' · 最大回撤 '+num(metrics.max_drawdown)+' U';
+    const thresholds=[];
+    if(selected?.levels&&selected.entry==null){
+      thresholds.push({name:'突破',value:selected.levels.breakout},{name:'支撑',value:selected.levels.support,exit:true});
+    }else if(selected?.entry!=null){
+      thresholds.push({name:'进场',value:selected.entry});
+      if(selected.exit_amount!=null)thresholds.push({name:'退出',value:selected.exit_amount,exit:true});
+      else if(selected.levels)thresholds.push({name:'支撑',value:selected.levels.support,exit:true});
+    }
+    const chart=el('watch-chart');
+    chart.innerHTML=window.pc28IncomeChart(data.candles,data.interval,'暂无收益记录',false,true,{markers:data.markers,thresholds});
+    const scroll=chart.querySelector('.hb-k-scroll');
+    if(scroll)requestAnimationFrame(()=>{scroll.scrollLeft=scroll.scrollWidth;});
+  }
+  async function updateWatch(force=false){
+    if(!force&&el('watch').dataset.loading==='1')return;
+    const current=++watchId;
+    el('watch').dataset.loading='1';
+    try{
+      const query=new URLSearchParams({watch:'1',start,interval:watchInterval,focus:watchFocus.value,mode:watchMode.value});
+      const data=await api(endpoint+'?'+query);
+      if(current!==watchId)return;
+      const key=[data.start,data.last,data.planned,data.pause,data.interval,data.focus,data.mode].join('|');
+      if(key!==lastWatch||force){
+        renderWatch(data);
+        lastWatch=key;
+      }
+      localStorage.setItem(startKey,start);
+    }catch(error){
+      if(current===watchId){
+        el('watch-status').textContent=error.message;
+        el('watch-data').hidden=true;
+        lastWatch=null;
+      }
+    }finally{
+      if(current===watchId)el('watch').dataset.loading='0';
+    }
+  }
+  el('apply-start').onclick=()=>{
+    if(!watchStart.value){watchStart.focus();return;}
+    start=watchStart.value;
+    updateWatch(true);
+  };
+  el('refresh-watch').onclick=()=>updateWatch(true);
+  watchFocus.onchange=()=>updateWatch(true);
+  watchMode.onchange=()=>{watchFocus.value='portfolio';updateWatch(true);};
+  el('watch-cards').onclick=event=>{
+    const card=event.target.closest('[data-watch-name]');
+    if(card){
+      watchFocus.value=card.dataset.watchName;
+      watchInterval=['大','小','大小跟随'].includes(watchFocus.value)?'1h':'5p';
+      updateWatch(true);
+    }
+  };
+  el('watch-chart').onclick=event=>{
+    const button=event.target.closest('[data-k-interval]');
+    if(button){watchInterval=button.dataset.kInterval;updateWatch(true);}
+  };
   async function refresh(){
     if(busy)return;busy=true;
     try{
@@ -146,22 +358,46 @@
       el('release-note').hidden=!data.release_profile;
       if(data.release_profile)el('release-note').textContent='已发布锁定规则 · '+num(data.release_profile.candidates)+' 组候选 · 选参截止 '+data.release_profile.fit_cutoff+' 期 · 独立模拟验证中';
       const running=data.state.status==='running';
+      el('dual').hidden=!data.release_profile;
+      el('dual').disabled=running;
+      el('patterns').hidden=!data.release_profile;
+      el('patterns').disabled=running;
       el('progress').hidden=!running;
       el('progress').value=data.state.total?Math.round(data.state.completed/data.state.total*100):0;
-      el('status').textContent=running?(data.state.phase==='refinements'?'正在细化领先规则 ':
+      el('status').textContent=running?(data.state.phase==='refine_size'?'正在细化大小参数 ':
+        data.state.phase==='refine_parity'?'正在细化单双参数 ':
+        data.state.phase==='refine_pairs'?'正在回放扩展组合 ':
+        data.state.phase==='filter'?'正在测试形态进出场规则 ':
+        data.state.phase==='filter_pairs'?'正在组合大小与单双规则 ':
+        data.state.phase==='patterns'?'正在识别K线形态和回放策略 ':
+        data.state.phase==='dual'?'正在生成双周期策略轨迹 ':
+        data.state.phase==='dual_replay'?'正在回放双周期选参规则 ':data.state.phase==='refinements'?'正在细化领先规则 ':
         data.state.phase==='policies'?'正在评估自动选参与切换规则 ':'正在生成候选模拟轨迹 ')+data.state.completed+'/'+data.state.total:
         data.state.status==='error'?'研究失败：'+data.state.error:
         data.report?'最近研究 '+beijingTime(data.report.created)+' · '+(data.report.validation_status==='candidate'?'达到研究验证门槛':'继续独立模拟验证'):'尚未运行研究';
       if(data.report&&data.report.created!==report?.created)render(data.report);
       renderStability(data.stability_research);
+      if(data.dual_cycle?.created!==comparison?.created)renderComparison(data.dual_cycle);
+      if(data.patterns?.created!==patternReport?.created)renderPatterns(data.patterns);
     }catch(error){el('status').textContent=error.message;}
     finally{busy=false;}
   }
   el('run').onclick=async()=>{el('run').disabled=true;try{await api(endpoint,{action:'run'});await refresh();}catch(error){el('status').textContent=error.message;el('run').disabled=false;}};
   el('release').onclick=async()=>{el('release').disabled=true;try{await api(endpoint,{action:'published'});await refresh();}catch(error){el('status').textContent=error.message;el('release').disabled=false;}};
+  for(const action of ['dual','patterns']){
+    el(action).onclick=async()=>{
+      el(action).disabled=true;
+      try{await api(endpoint,{action});await refresh();}
+      catch(error){el('status').textContent=error.message;el(action).disabled=false;}
+    };
+  }
   el('auto').onchange=async()=>{try{await api(endpoint,{action:'auto',enabled:el('auto').checked});await refresh();}catch(error){el('status').textContent=error.message;el('auto').checked=!el('auto').checked;}};
   document.querySelector('[data-tab="admin-dynamic-rotation"]').addEventListener('click',()=>{
     refresh();requestAnimationFrame(drawChart);
+    updateWatch();
+    if(!section.dataset.watchTimer)section.dataset.watchTimer=setInterval(()=>{
+      if(section.classList.contains('active'))updateWatch();
+    },15000);
     if(!timer)timer=setInterval(()=>{if(section.classList.contains('active'))refresh();},3000);
   });
   window.addEventListener('resize',drawChart);

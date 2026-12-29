@@ -136,5 +136,23 @@ body[data-access-loading="1"] nav [data-tab],body[data-access-loading="1"] main 
 .strategy-filter-bar label{display:grid;gap:5px;font-size:12px;color:#5a737d;min-width:0}
 .strategy-filter-bar input,.strategy-filter-bar select{width:100%;padding:8px}
 .strategy-filter-actions{display:flex;gap:6px}
+.rotation-summary,.rotation-cards{display:grid;gap:12px;grid-template-columns:repeat(3,minmax(0,1fr));margin:14px 0}
+.rotation-summary>div{padding:15px 18px;background:#f2f6fb;border-radius:10px}
+.rotation-summary strong{display:block;font-size:20px;margin-top:5px;color:#173b67}
+.rotation-cards button{display:block;text-align:left;color:#203a55;background:white;border:1px solid #d5e0ef;border-radius:10px;padding:15px;line-height:1.6;min-width:0;white-space:normal}
+.rotation-cards button[aria-pressed=true]{outline:2px solid #1564be;outline-offset:1px}
+.rotation-cards .watch-title,.rotation-cards .watch-row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+.rotation-cards .watch-title{font-size:16px;margin-bottom:6px}
+.rotation-cards .watch-status{font-size:12px;color:#8c5a13;background:#fff5da;padding:2px 9px;border-radius:6px}
+.rotation-cards .watch-status.active{color:#006852;background:#e0f6ed}
+.rotation-cards .watch-status.off{color:#815355;background:#f9ebec}
+.rotation-cards .watch-row{font-size:13px;margin-top:5px}
+.rotation-cards .watch-row span:first-child{color:#51677c}
+.rotation-cards .watch-info{display:block;color:#51677c;font-size:12px;margin-top:7px}
+#dynamic-rotation-watch .actions label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#dynamic-rotation-watch .actions select{width:auto}
+#dynamic-rotation-watch .hb-k-periods{flex-wrap:wrap}
+@media(max-width:1050px){.rotation-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:660px){.rotation-cards,.rotation-summary{grid-template-columns:1fr}}
 @media(max-width:1250px){.strategy-filter-bar{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:600px){.strategy-filter-bar{grid-template-columns:repeat(2,minmax(0,1fr))}.strategy-filter-bar label:first-child,.strategy-filter-actions{grid-column:1/-1}.strategy-filter-actions button{flex:1}}
