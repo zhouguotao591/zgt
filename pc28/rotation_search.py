@@ -11,7 +11,7 @@ import numpy as np
 from .strategy_rotation import AXES, NAMES, assessments, metrics, read_rows, shadow
 
 
-def gates(period, hour, settings, recent_edge=None):
+def gates(period, hour, settings, recent_edge=None, time_filter=None):
     trend, weak, breakout, pullback, bottom, broken, rsi, previous_rsi, momentum, drawdown = np.moveaxis(period, 2, 0)
     mode = settings['entry_mode']
     patterns = {'breakout': breakout == 1, 'pullback': pullback == 1,
@@ -26,6 +26,8 @@ def gates(period, hour, settings, recent_edge=None):
         hourly = hour[:, :, 0] == 1 if settings['hour_filter'] == 'up' else hour[:, :, 1] != 1
     score = (25*(trend == 1) + 25*entry + 15*rsi_ok + 20*(momentum > 0)
              + 15*(drawdown <= settings['stop_atr']))
+    if time_filter is not None:
+        score = score + time_filter.bonus
     priority = score + settings['momentum_weight'] * np.clip(np.nan_to_num(momentum), -4, 4)
     allowed = ready & hourly & entry & rsi_ok & (score >= settings['entry_score'])
     exits = (~ready | (broken == 1) | ((weak == 1) & (rsi < settings['exit_rsi']))
@@ -40,6 +42,9 @@ def gates(period, hour, settings, recent_edge=None):
             exits |= ~known | (recent_edge<settings['edge_exit'])
     if settings.get('exit_hourly_weak'):
         exits |= (hour[:,:,1]==1)
+    if time_filter is not None:
+        allowed &= time_filter.entry
+        exits |= time_filter.exit | (time_filter.drawdown > settings['stop_atr'])
     return priority, allowed, exits
 
 
@@ -59,7 +64,7 @@ def rolling_edge(pnl,eligible,segments,lookback):
     return result
 
 
-def simulate(priority, allowed, exits, index, eligible, settings, start, end):
+def simulate(priority, allowed, exits, index, eligible, settings, start, end, state=None):
     """Process only changes to closed bars, then apply each selection to its draw interval."""
     selected = np.zeros((end-start, 6), dtype=bool)
     if start >= end:
@@ -76,6 +81,14 @@ def simulate(priority, allowed, exits, index, eligible, settings, start, end):
     switches = 0
     previous_index = None
     bar = -1
+    if state:
+        active, waiting, counts, since, cooldown, previous_index, bar, prior_allowed, prior_exits = state
+        if (index[start] == previous_index and np.array_equal(allowed[start],prior_allowed)
+                and np.array_equal(exits[start],prior_exits)):
+            for j in active:
+                if j>=0:
+                    selected[:points[1]-start,j] = eligible[start:points[1],j]
+            points = points[1:]
     for i, stop in zip(points[:-1].tolist(), points[1:].tolist()):
         new_bar = index[i] != previous_index
         if new_bar:
@@ -107,6 +120,9 @@ def simulate(priority, allowed, exits, index, eligible, settings, start, end):
             chosen=active[axis_no]
             if chosen>=0:
                 selected[i-start:stop-start,chosen]=eligible[i:stop,chosen]
+    if state is not None:
+        state[:] = [active,waiting,counts,since,cooldown,int(previous_index),bar,
+                    allowed[end-1].tolist(),exits[end-1].tolist()]
     return selected,switches
 
 

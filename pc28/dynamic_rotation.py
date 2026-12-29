@@ -192,6 +192,30 @@ def adaptive(prefix,masks,rows,settings):
     return selected,fixed,active,pending,fixed_keys,log
 
 
+def candidate_inputs(rows, times, segments, pnl, eligible, specs):
+    describe = feature_bank(rows, times, segments, pnl, eligible, 0)
+    edges = {}
+    previous_shape = None
+    for spec in specs:
+        shape = tuple(spec[key] for key in ('period','lookback','fast','middle','slow','rsi_period'))
+        if shape != previous_shape:
+            p, h, index = describe(spec)
+            previous_shape = shape
+        window = spec['edge_window']
+        if window not in edges:
+            edges[window] = rolling_edge(pnl, eligible, segments, window)
+        yield spec, p, h, index, edges[window]
+
+
+def build_masks(rows, times, segments, pnl, eligible, specs, progress=None):
+    masks = np.empty((len(specs), len(rows), 6), dtype=bool)
+    for j, (spec, p, h, index, edge) in enumerate(candidate_inputs(rows, times, segments, pnl, eligible, specs)):
+        masks[j], _ = simulate(*gates(p, h, spec, edge), index, eligible, spec, 0, len(rows))
+        if progress:
+            progress(j+1, len(specs))
+    return masks
+
+
 def run(rows,odds,settings=None,progress=None,locked=None,fit_cutoff=None,reference_policies=None,precomputed=None,
         portfolio_rule=None,reference_portfolio_rule=None):
     settings={**DEFAULT,**(settings or {})}
@@ -199,27 +223,12 @@ def run(rows,odds,settings=None,progress=None,locked=None,fit_cutoff=None,refere
         raise ValueError('有效开奖记录不足，需要预热期加至少1000期验证数据')
     times,segments,pnl,hits,eligible=shadow(rows,odds)
     specs=list(library(settings))
-    masks=[]
     if precomputed is not None:
         if precomputed.shape!=(len(specs),len(rows),6):
             raise ValueError('候选模拟轨迹缓存与本次数据范围不匹配')
         masks=precomputed
     else:
-        describe=feature_bank(rows,times,segments,pnl,eligible,0)
-        edges={}
-        previous_shape=None
-        for j,spec in enumerate(specs,1):
-            shape=tuple(spec[key] for key in ('period','lookback','fast','middle','slow','rsi_period'))
-            if shape!=previous_shape:
-                p,h,index=describe(spec)
-                previous_shape=shape
-            window=spec['edge_window']
-            if window not in edges:
-                edges[window]=rolling_edge(pnl,eligible,segments,window)
-            mask,_=simulate(*gates(p,h,spec,edges[window]),index,eligible,spec,0,len(rows))
-            masks.append(mask)
-            if progress:
-                progress(j,len(specs))
+        masks=build_masks(rows,times,segments,pnl,eligible,specs,progress)
     prefix=prefix_scores(pnl,hits,masks)
     warmup=settings['warmup']
     fixed=np.zeros_like(masks[0])
@@ -298,6 +307,8 @@ class DynamicResearch:
     def __init__(self,service):
         self.service=service
         self.path=Path(service.root)/'data/private/dynamic-rotation.json'
+        self.dual_path=self.path.with_name('dual-cycle.json')
+        self.pattern_path=self.path.with_name('pattern-rotation.json')
         self.lock=threading.RLock()
         self.running=False
         self.state={'status':'idle','completed':0,'total':0}
@@ -329,6 +340,15 @@ class DynamicResearch:
         if self.profile:
             result['release_profile']={k:self.profile[k] for k in
                 ('profile_id','version','fit_cutoff','candidates','source_draws','validation_status','metrics')}
+            for name,path in (('dual_cycle',self.dual_path),('patterns',self.pattern_path)):
+                if not path.is_file():
+                    continue
+                try:
+                    comparison=json.loads(path.read_text(encoding='utf8'))
+                    if comparison.get('profile_id')==self.profile['profile_id']:
+                        result[name]=comparison
+                except (OSError,ValueError):
+                    pass
         stability=self.path.with_name('dynamic-rotation-stability-research.json')
         if stability.is_file():
             try:
@@ -351,17 +371,19 @@ class DynamicResearch:
                 self.store()
             if body['enabled']:
                 self.maybe_refresh()
-        elif action in ('run','published'):
-            if action=='published' and self.profile is None:
+        elif action in ('run','published','dual','patterns'):
+            if action!='run' and self.profile is None:
                 raise ValueError('没有已发布的动态策略规则')
-            self.launch(published=action=='published')
+            self.launch(published=action=='published',comparison=action if action in ('dual','patterns') else None)
         else:
             raise ValueError('研究操作无效')
         return {'ok':True,**self.page()}
 
-    def launch(self,automatic=False,published=False):
+    def launch(self,automatic=False,published=False,comparison=None):
         with self.lock:
             if self.running:
+                if comparison:
+                    raise ValueError('已有研究任务运行中，请在结束后重新发起回测')
                 return
             self.running=True
             self.state={'status':'running','completed':0,'total':0}
@@ -372,6 +394,21 @@ class DynamicResearch:
                 def progress(done,total,phase='candidates'):
                     with self.lock:
                         self.state.update(completed=done,total=total,phase=phase)
+                if comparison:
+                    if comparison=='patterns':
+                        from .pattern_rotation import research
+                        path=self.pattern_path
+                    else:
+                        from .dual_cycle import research
+                        path=self.dual_path
+                    result=research(rows,deepcopy(self.service.cfg['odds']),self.profile,progress,path.parent)
+                    path.parent.mkdir(parents=True,exist_ok=True)
+                    temp=path.with_suffix('.tmp')
+                    temp.write_text(json.dumps(result,ensure_ascii=False),encoding='utf8')
+                    temp.replace(path)
+                    with self.lock:
+                        self.state['status']='done'
+                    return
                 use_release=bool(self.profile and (published or not previous or previous.get('profile_id')!=self.profile['profile_id']))
                 settings=None
                 if use_release:

@@ -25,7 +25,11 @@ def get(service,path,q,user=None):
   return listing(service)
  if path=='ai':return service.ai.admin()
  if path=='ai-research':return service.ai.research.page(q)
- if path=='dynamic-rotation':return service.dynamic_rotation.page()
+ if path=='dynamic-rotation':
+  if q.get('watch')=='1':
+   from .pattern_watch import page
+   return page(service.dynamic_rotation,q)
+  return service.dynamic_rotation.page()
  if path=='algorithms':return service.algorithm_hall.page(user['id'],q,admin=True) if 'page' in q else service.algorithm_hall.listing(user['id'],admin=True)
  if path=='algorithm-detail':
   if 'backtest' in q:return service.algorithm_hall.backtest(q.get('id'),q['backtest'],service.cfg['odds'],q.get('interval','1h'),admin=True,cutoff=q.get('cutoff'))

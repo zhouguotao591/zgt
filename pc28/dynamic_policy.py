@@ -254,11 +254,15 @@ def best_cross_pair(left,right,fixed,previous):
     return best
 
 
-def replay_policy(prefix,masks,rows,pnl,hits,axis,policy,warmup,cache):
+def replay_policy(prefix,masks,rows,pnl,hits,axis,policy,warmup,cache,live=None):
     if policy.get('type')=='regime':
         from .dynamic_regime import replay_locked
-        return replay_locked(prefix,masks,rows,pnl,hits,axis,policy,warmup,cache)
-    return replay_axis(prefix,masks,rows,axis,policy,warmup,cache)
+        return replay_locked(prefix,masks,rows,pnl,hits,axis,policy,warmup,cache,live)
+    result=replay_axis(prefix,masks,rows,axis,policy,warmup,cache)
+    if live is not None:
+        live['models']=[result[1]] if result[1] is not None else []
+        live['until']=warmup+((len(rows)-warmup)//policy['step']+1)*policy['step']
+    return result
 
 
 def optimize(prefix,masks,rows,pnl,hits,fixed,warmup,policies=512,locked=None,reference_policies=None,progress=None):

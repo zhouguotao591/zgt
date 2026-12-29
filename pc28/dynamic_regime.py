@@ -40,8 +40,13 @@ def leaves(reference,alternatives,axis,count=48):
     return result
 
 
-def build_leaves(prefix,masks,rows,axis,policies,pnl,hits,cache,warmup):
-    states=[replay_policy(prefix,masks,rows,pnl,hits,axis,policy,warmup,cache) for policy in policies]
+def build_leaves(prefix,masks,rows,axis,policies,pnl,hits,cache,warmup,live=None):
+    states=[]
+    for policy in policies:
+        trace={} if live is not None else None
+        states.append(replay_policy(prefix,masks,rows,pnl,hits,axis,policy,warmup,cache,trace))
+        if live is not None:
+            live.append(trace)
     trajectories=np.asarray([state[0] for state in states])
     pay=(trajectories*pnl).sum(axis=2)
     count=trajectories.sum(axis=2)
@@ -80,7 +85,7 @@ class MetaRank:
         return self.risks[key]
 
 
-def meta_replay(trajectories,sums,rows,axis,rule,warmup,cache,pnl=None):
+def meta_replay(trajectories,sums,rows,axis,rule,warmup,cache,pnl=None,live=None):
     result=np.zeros_like(trajectories[0])
     active=0 if rule.get('fallback')=='reference' else None
     pending=None
@@ -119,6 +124,8 @@ def meta_replay(trajectories,sums,rows,axis,rule,warmup,cache,pnl=None):
             peak=equity
         if cutoff<paused_until:
             chosen=None
+            if live is not None:
+                live.clear()
             continue
         if active is not None and n[active]>=rule['min_orders'] and r1[active]<rule['pause_roi']:
             active=0 if rule.get('fallback')=='reference' else None
@@ -146,6 +153,12 @@ def meta_replay(trajectories,sums,rows,axis,rule,warmup,cache,pnl=None):
         fallback_ok=fallback=='reference' or (fallback=='positive' and valid[0])
         if chosen is None and fallback_ok:
             chosen=0
+        if live is not None:
+            live.clear()
+            if chosen is not None:
+                live.append(chosen)
+                if chosen!=0 and rule.get('fill_idle') and fallback_ok:
+                    live.append(0)
         if chosen is not None:
             result[cutoff:stop]=trajectories[chosen,cutoff:stop]
             if chosen!=0 and rule.get('fill_idle') and fallback_ok:
@@ -216,9 +229,16 @@ def research(prefix,masks,rows,pnl,hits,fixed,warmup,reference,alternatives,prog
                                   'leaf_policies':len(material[0][0])+len(material[1][0])}
 
 
-def replay_locked(prefix,masks,rows,pnl,hits,axis,policy,warmup,cache):
-    states,trajectories,sums=build_leaves(prefix,masks,rows,axis,policy['leaves'],pnl,hits,cache,warmup)
-    mask,active,pending,changes=meta_replay(trajectories,sums,rows,axis,policy['rule'],warmup,MetaRank(sums),pnl)
+def replay_locked(prefix,masks,rows,pnl,hits,axis,policy,warmup,cache,live=None):
+    leaves,chosen=[],[]
+    states,trajectories,sums=build_leaves(prefix,masks,rows,axis,policy['leaves'],pnl,hits,cache,warmup,
+                                        leaves if live is not None else None)
+    mask,active,pending,changes=meta_replay(trajectories,sums,rows,axis,policy['rule'],warmup,MetaRank(sums),pnl,chosen)
+    if live is not None:
+        step=policy['rule']['step']
+        boundary=warmup+((len(rows)-warmup)//step+1)*step
+        live['models']=[model for i in chosen for model in leaves[i]['models']]
+        live['until']=min([boundary]+[leaves[i]['until'] for i in chosen])
     active_model=states[active][1] if active is not None else None
     pending_model=states[pending][1] if pending is not None else (
         states[active][2] if active is not None else None)

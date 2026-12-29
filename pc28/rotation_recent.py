@@ -40,10 +40,11 @@ def feature_bank(rows,times,segments,pnl,eligible,start):
         def expand(interval):
             source,mapping=get(interval)
             mapping=mapping[start:]
-            f=features(source,*args)
             result=np.full((len(mapping),6,10),np.nan)
             valid=mapping>=0
-            result[valid]=f[mapping[valid]]
+            if valid.any():
+                f=features(source,*args,first=int(mapping[valid].min()))
+                result[valid]=f[mapping[valid]]
             return result,mapping
         p,index=expand(f"{setting['period']}p")
         h,_=expand('1h')

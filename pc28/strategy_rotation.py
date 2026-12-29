@@ -65,8 +65,9 @@ def closed_bars(rows, times, segments, pnl, eligible, interval):
     """Build bars and map each target to the preceding completed bar."""
     bars = []
     mapping = np.full(len(rows), -1, dtype=int)
-    period = None if interval == '1h' else int(interval.removesuffix('p'))
-    keys = [int(t.timestamp())//3600 if interval == '1h' else (r['id']-1)//period
+    seconds = {'1h': 3600, '4h': 14400}.get(interval)
+    period = None if seconds else int(interval.removesuffix('p'))
+    keys = [int(t.timestamp())//seconds if seconds else (r['id']-1)//period
             for r, t in zip(rows, times)]
     start = 0
     equity = np.zeros(6, dtype=float)
@@ -76,8 +77,11 @@ def closed_bars(rows, times, segments, pnl, eligible, interval):
         segment = segments[start]
         block = np.cumsum(pnl[start:i], axis=0)/100 + equity
         complete = (period is not None and i-start == period or
-                    interval == '1h' and i < len(rows) and segments[i] == segment
+                    seconds and i < len(rows) and segments[i] == segment
                     and keys[i] > keys[start])
+        # A segment beginning mid-candle cannot supply a full four-hour bar.
+        if interval == '4h' and (not start or segments[start-1] != segment):
+            complete = complete and times[start].timestamp() - keys[start]*seconds <= 210
         if complete:
             points = np.vstack((equity, block))
             bars.append({'segment':segment, 'open':equity.copy(), 'close':block[-1].copy(),
@@ -95,20 +99,22 @@ def closed_bars(rows, times, segments, pnl, eligible, interval):
     return bars, mapping
 
 
-def features(bars, lookback, fast, slow, rsi_period, middle=10):
+def features(bars, lookback, fast, slow, rsi_period, middle=10, first=0):
     """Use only completed bars; support/resistance exclude the evaluated bar."""
     result = np.full((len(bars), 6, 10), np.nan)
     by_segment = defaultdict(list)
     for i, bar in enumerate(bars):
         by_segment[bar['segment']].append(i)
     for indices in by_segment.values():
+        if indices[-1] < first:
+            continue
+        group = [bars[i] for i in indices]
         for j in range(6):
-            group = [bars[i] for i in indices]
             closes = [b['close'][j] for b in group]
             efast, _ = values(closes, fast, rsi_period)
             emid, _ = values(closes, middle, rsi_period)
             eslow, rsi = values(closes, slow, rsi_period)
-            for k in range(max(lookback, slow, rsi_period+1, 14), len(group)):
+            for k in range(max(lookback, slow, rsi_period+1, 14, first-indices[0]), len(group)):
                 b, old = group[k], group[k-1]
                 prior = group[k-lookback:k]
                 if sum(q['active'][j] for q in prior) < lookback:
